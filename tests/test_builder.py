@@ -1,0 +1,316 @@
+"""ECharts 语义化构造器、10 类高级图表、视觉字段剥离与二维表推图单元测试。"""
+
+from __future__ import annotations
+
+import pytest
+
+from tidaltolabs.markdown_echarts import (
+    ADVANCED_CHART_TYPES,
+    EChartsFenceError,
+    build_advanced_chart_from_tool_args,
+    build_chart_from_table,
+    build_chart_from_tool_args,
+    extract_and_validate_echarts_fences,
+    get_advanced_chart_fix_hint,
+)
+
+
+def test_infers_echarts_fence_from_table_and_stat_card() -> None:
+    chart = build_chart_from_table(
+        headers=["日期", "活跃用户", "收入"],
+        rows=[["2026-11-28", "120", "1500.5"], ["2026-11-29", "140", "1780.0"]],
+        title="近两日趋势",
+    )
+    assert chart is not None
+    assert chart["version"] == 1
+    assert chart["chart_type"] == "line"
+    assert "```echarts" in chart["yaml_fence"]
+    reparsed = extract_and_validate_echarts_fences(chart["yaml_fence"])
+    assert len(reparsed) == 1
+    assert reparsed[0]["option"]["series"][0]["data"] == [120, 140]
+
+    stat_chart = build_chart_from_table(headers=["人数"], rows=[["42"]], title="在册总数")
+    assert stat_chart is not None
+    assert stat_chart["chart_type"] == "stat"
+    assert stat_chart["option"]["value"] == 42
+
+
+def test_build_chart_from_tool_args_validates_and_builds_all_types() -> None:
+    line_spec = build_chart_from_tool_args(
+        {
+            "chart_type": "line",
+            "title": "2022–2025 年趋势",
+            "x_axis_name": "年份",
+            "y_axis_name": "数量",
+            "y_min": 60,
+            "y_max": 150,
+            "categories": ["2022", "2023", "2024", "2025"],
+            "series": [
+                {
+                    "name": "指标A",
+                    "values": [133, 132, 129, 140],
+                    "mark_lines": [{"value": 140, "label": "参考上限 140"}],
+                },
+                {"name": "指标B", "values": [88, 74, 78, 86]},
+            ],
+            "height": 380,
+        }
+    )
+    assert line_spec["version"] == 1
+    assert line_spec["chart_type"] == "line"
+    assert line_spec["height"] == "380px"
+    assert line_spec["option"]["series"][0]["markLine"]["data"][0]["yAxis"] == 140
+    assert "grid" not in line_spec["option"]
+    assert "tooltip" not in line_spec["option"]
+    assert line_spec["option"]["legend"] == {"data": ["指标A", "指标B"]}
+
+    single_bar_spec = build_chart_from_tool_args(
+        {
+            "chart_type": "bar",
+            "title": "人数分布",
+            "categories": ["一组", "二组"],
+            "series": [{"name": "人数", "values": [10, 20]}],
+        }
+    )
+    assert "legend" not in single_bar_spec["option"]
+
+    pie_spec = build_chart_from_tool_args(
+        {
+            "chart_type": "pie",
+            "title": "消费占比",
+            "categories": ["早餐", "午餐", "晚餐"],
+            "series": [{"name": "餐次", "values": [30, 50, 20]}],
+        }
+    )
+    assert pie_spec["option"]["series"][0]["data"][1]["name"] == "午餐"
+
+    stat_spec = build_chart_from_tool_args(
+        {
+            "chart_type": "stat",
+            "title": "当前总人数",
+            "stat_value": 1650,
+            "stat_unit": "人",
+        }
+    )
+    assert stat_spec["chart_type"] == "stat"
+    assert stat_spec["option"]["value"] == 1650
+
+    with pytest.raises(EChartsFenceError) as err_ctx:
+        build_chart_from_tool_args(
+            {
+                "chart_type": "bar",
+                "title": "人数分布",
+                "categories": ["一组", "二组"],
+                "series": [{"name": "人数", "values": [10]}],
+            }
+        )
+    assert err_ctx.value.error_code == "CHART_SCHEMA_INVALID"
+    assert err_ctx.value.fix_hint is not None
+
+
+def test_build_advanced_chart_supports_all_10_types_and_visual_cleanup() -> None:
+    samples = [
+        {
+            "chart_type": "combo",
+            "title": "人次与人均费用对比",
+            "option": {
+                "xAxis": {"type": "category", "data": ["一厂", "二厂"]},
+                "yAxis": [{"type": "value", "name": "人次"}, {"type": "value", "name": "元"}],
+                "series": [
+                    {"name": "人次", "type": "bar", "data": [5800, 4500], "yAxisIndex": 0},
+                    {"name": "费用", "type": "line", "data": [1824, 1950], "yAxisIndex": 1},
+                ],
+            },
+        },
+        {
+            "chart_type": "radar",
+            "title": "多维能力画像",
+            "option": {
+                "radar": {
+                    "indicator": [
+                        {"name": "A", "max": 100},
+                        {"name": "B", "max": 100},
+                        {"name": "C", "max": 100},
+                    ]
+                },
+                "series": [{"type": "radar", "data": [{"name": "样本1", "value": [85, 90, 78]}]}],
+            },
+        },
+        {
+            "chart_type": "heatmap",
+            "title": "周时段热力矩阵",
+            "option": {
+                "xAxis": {"type": "category", "data": ["周一", "周二"]},
+                "yAxis": {"type": "category", "data": ["上午", "下午"]},
+                "visualMap": {"min": 0, "max": 20},
+                "series": [{"type": "heatmap", "data": [[0, 0, 5], [1, 1, 18]]}],
+            },
+        },
+        {
+            "chart_type": "scatter",
+            "title": "双指标散点分布",
+            "option": {
+                "xAxis": {"type": "value"},
+                "yAxis": {"type": "value"},
+                "series": [{"type": "scatter", "data": [[22.4, 118], [27.8, 142]]}],
+            },
+        },
+        {
+            "chart_type": "boxplot",
+            "title": "分组箱线分布",
+            "option": {
+                "xAxis": {"type": "category", "data": ["一组", "二组"]},
+                "yAxis": {"type": "value"},
+                "series": [{"type": "boxplot", "data": [[62, 72, 78, 84, 96], [64, 74, 80, 88, 102]]}],
+            },
+        },
+        {
+            "chart_type": "funnel",
+            "title": "流程转化漏斗",
+            "option": {
+                "series": [
+                    {
+                        "type": "funnel",
+                        "data": [{"name": "访问", "value": 1000}, {"name": "转化", "value": 850}],
+                    }
+                ],
+            },
+        },
+        {
+            "chart_type": "gauge",
+            "title": "整体达标率",
+            "option": {"series": [{"type": "gauge", "data": [{"name": "达标率", "value": 92.5}]}]},
+        },
+        {
+            "chart_type": "sankey",
+            "title": "分层流向图",
+            "option": {
+                "series": [
+                    {
+                        "type": "sankey",
+                        "data": [{"name": "源"}, {"name": "中"}, {"name": "汇"}],
+                        "links": [
+                            {"source": "源", "target": "中", "value": 120},
+                            {"source": "中", "target": "汇", "value": 95},
+                        ],
+                    }
+                ],
+            },
+        },
+        {
+            "chart_type": "treemap",
+            "title": "层级占比树图",
+            "option": {
+                "series": [
+                    {
+                        "type": "treemap",
+                        "data": [{"name": "总计", "children": [{"name": "分部", "value": 5800}]}],
+                    }
+                ],
+            },
+        },
+        {
+            "chart_type": "sunburst",
+            "title": "层级旭日分布",
+            "option": {
+                "series": [
+                    {
+                        "type": "sunburst",
+                        "data": [{"name": "大类", "children": [{"name": "子类", "value": 320}]}],
+                    }
+                ],
+            },
+        },
+    ]
+    assert len(samples) == len(ADVANCED_CHART_TYPES)
+    for sample in samples:
+        spec = build_advanced_chart_from_tool_args(sample)
+        assert spec["version"] == 1
+        assert spec["chart_type"] == sample["chart_type"]
+        assert spec["height"] == "400px"
+        assert "```echarts" in spec["yaml_fence"]
+
+    cleaned_combo = build_advanced_chart_from_tool_args(
+        {
+            "chart_type": "combo",
+            "title": "人次与费用对比",
+            "option": {
+                "backgroundColor": "#ffffff",
+                "textStyle": {"color": "#333333", "fontSize": 12},
+                "title": {"text": "人次与费用对比", "textStyle": {"color": "#111111"}},
+                "legend": {"top": 6, "data": ["人次", "费用"]},
+                "xAxis": {"type": "category", "data": ["一厂", "二厂"]},
+                "yAxis": [{"type": "value"}, {"type": "value"}],
+                "series": [
+                    {"name": "人次", "type": "bar", "data": [500, 400]},
+                    {"name": "费用", "type": "line", "data": [1800, 2000]},
+                ],
+            },
+        }
+    )
+    c_opt = cleaned_combo["option"]
+    assert "backgroundColor" not in c_opt
+    assert "color" not in c_opt.get("textStyle", {})
+    assert "textStyle" not in c_opt["title"]
+    assert "top" not in c_opt["legend"]
+    assert c_opt["series"][0]["yAxisIndex"] == 0
+    assert c_opt["series"][1]["yAxisIndex"] == 1
+
+
+def test_build_advanced_chart_rejections_and_fix_hints() -> None:
+    bad_cases = [
+        {
+            "chart_type": "radar",
+            "title": "雷达图",
+            "option": {"series": [{"type": "radar", "data": [{"value": [1, 2]}]}]},
+        },
+        {
+            "chart_type": "heatmap",
+            "title": "热力图",
+            "option": {"series": [{"type": "heatmap", "data": [[0, 1]]}]},
+        },
+        {
+            "chart_type": "boxplot",
+            "title": "箱线图",
+            "option": {"series": [{"type": "boxplot", "data": [[10, 20, 30]]}]},
+        },
+        {
+            "chart_type": "sankey",
+            "title": "桑基图",
+            "option": {
+                "series": [
+                    {
+                        "type": "sankey",
+                        "data": [{"name": "A"}],
+                        "links": [{"source": "A", "target": "X", "value": 1}],
+                    }
+                ]
+            },
+        },
+        {
+            "chart_type": "treemap",
+            "title": "树图",
+            "option": {"series": [{"type": "treemap", "data": [{"name": "A"}]}]},
+        },
+        {
+            "chart_type": "combo",
+            "title": "组合图",
+            "option": {"series": [{"type": "bar", "data": [1, 2]}]},
+        },
+        {
+            "chart_type": "funnel",
+            "title": "漏斗图",
+            "option": {"series": [{"type": "pie", "data": [{"name": "A", "value": 10}]}]},
+        },
+        {
+            "chart_type": "gauge",
+            "title": "<script>alert(1)</script>",
+            "option": {"series": [{"type": "gauge", "data": [{"value": 80}]}]},
+        },
+    ]
+    for bad in bad_cases:
+        with pytest.raises(EChartsFenceError) as exc:
+            build_advanced_chart_from_tool_args(bad)
+        assert exc.value.fix_hint is not None
+
+    assert "radar.indicator" in get_advanced_chart_fix_hint("radar")
