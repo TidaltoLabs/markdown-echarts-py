@@ -67,3 +67,36 @@ def test_custom_locale_registration_and_fallback() -> None:
 
     # 未翻译的词条自动回退到英文
     assert "radar.indicator" in fr_kit.get_advanced_fix_hint("radar")
+
+
+def test_toolkit_full_method_surface() -> None:
+    kit = EChartsToolkit(locale="zh")
+    safe_opt = kit.assert_safe_json({"series": [{"type": "bar", "data": [1, 2]}]}, require_series=True)
+    assert safe_opt["xAxis"] == {}
+
+    spec = kit.build_chart(
+        {
+            "chart_type": "bar",
+            "title": "柱状图",
+            "categories": ["A", "B"],
+            "series": [{"name": "指标", "values": [10, 20]}],
+        }
+    )
+    yaml_fence = kit.format_fence_yaml(spec)
+    assert len(kit.extract_fences(yaml_fence)) == 1
+
+    adv = kit.build_advanced_chart(
+        {
+            "chart_type": "gauge",
+            "title": "达标率",
+            "option": {"series": [{"type": "gauge", "data": [{"name": "A", "value": 88}]}]},
+        }
+    )
+    assert adv["chart_type"] == "gauge"
+
+    tbl_chart = kit.build_chart_from_table(["类目", "数量"], [["一", 10], ["二", 20]], title="表推图")
+    assert tbl_chart is not None and tbl_chart["chart_type"] == "bar"
+
+    assert kit.get_basic_fix_hint()
+    assert kit.get_basic_parameters_schema()["required"] == ["chart_type", "title"]
+    assert kit.get_advanced_parameters_schema()["required"] == ["chart_type", "title", "option"]

@@ -43,6 +43,17 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: uv run --extra dev pytest -q
 
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+      - run: uv run --extra dev pytest --cov=tidaltolabs.markdown_echarts --cov-report=term-missing --cov-fail-under=85
+
   build-smoke:
     name: Build & Wheel Smoke
     runs-on: ubuntu-latest

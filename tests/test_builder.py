@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from tidaltolabs.markdown_echarts import (
@@ -314,3 +316,99 @@ def test_build_advanced_chart_rejections_and_fix_hints() -> None:
         assert exc.value.fix_hint is not None
 
     assert "radar.indicator" in get_advanced_chart_fix_hint("radar")
+    assert "chart_type" in get_advanced_chart_fix_hint("unknown")
+
+
+def test_builder_edge_cases_table_pie_and_legend_cleanup() -> None:
+    # 1. table -> pie / chart_spec 直接透传 / 超大表与纯文本表返回 None
+    pie_from_tbl = build_chart_from_table(
+        headers=["部门", "预算"],
+        rows=[["研发", "1200"], ["产品", "800"]],
+        chart_spec={"chart_type": "pie", "title": "预算占比"},
+    )
+    assert pie_from_tbl is not None
+    assert pie_from_tbl["chart_type"] == "pie"
+
+    stat_from_spec = build_chart_from_table(
+        headers=[],
+        rows=[],
+        chart_spec={"chart_type": "stat", "title": "总指标", "option": {"metricName": "总指标", "value": 99}},
+    )
+    assert stat_from_spec is not None
+    assert stat_from_spec["chart_type"] == "stat"
+
+    opt_from_spec = build_chart_from_table(
+        headers=[],
+        rows=[],
+        chart_spec={"title": "透传图", "option": {"series": [{"type": "bar", "data": [1, 2]}]}},
+    )
+    assert opt_from_spec is not None
+    assert "```echarts" in opt_from_spec["yaml_fence"]
+
+    assert build_chart_from_table(headers=["姓名"], rows=[["张三"], ["李四"]]) is None
+    assert build_chart_from_table(headers=["部门", "人数"], rows=[[f"D{i}", i] for i in range(61)]) is None
+
+    # 2. stat 从 series[0].values 提取与 pie 无 categories 使用 name/value 列表
+    stat_from_series = build_chart_from_tool_args(
+        {
+            "chart_type": "stat",
+            "title": "核心指标",
+            "stat_unit": "次",
+            "series": [{"name": "今日访问", "values": [320]}],
+        }
+    )
+    assert stat_from_series["option"]["value"] == 320
+
+    pie_nv = build_chart_from_tool_args(
+        {
+            "chart_type": "pie",
+            "title": "占比",
+            "series": [{"name": "渠道", "values": [{"name": "A", "value": 30}, {"name": "B", "value": 70}]}],
+        }
+    )
+    assert pie_nv["option"]["series"][0]["data"][0]["value"] == 30
+
+    # 3. 基础图表各类校验失败
+    invalid_basic: list[dict[str, Any]] = [
+        {"chart_type": "unknown", "title": "x"},
+        {"chart_type": "bar", "title": ""},
+        {"chart_type": "stat", "title": "缺值"},
+        {
+            "chart_type": "bar",
+            "title": "越界高",
+            "height": 100,
+            "categories": ["A"],
+            "series": [{"name": "S", "values": [1]}],
+        },
+        {"chart_type": "bar", "title": "缺类目", "series": [{"name": "S", "values": [1]}]},
+        {
+            "chart_type": "bar",
+            "title": "类目超限",
+            "categories": [str(i) for i in range(81)],
+            "series": [{"name": "S", "values": list(range(81))}],
+        },
+        {
+            "chart_type": "pie",
+            "title": "长度错",
+            "categories": ["A", "B"],
+            "series": [{"name": "S", "values": [1]}],
+        },
+    ]
+    for bad in invalid_basic:
+        with pytest.raises(EChartsFenceError):
+            build_chart_from_tool_args(bad)
+
+    # 4. legend.top 字符串 ("top" / "5%" / "20px") 剥离
+    for top_val in ("top", "5%", "20px"):
+        cleaned = build_advanced_chart_from_tool_args(
+            {
+                "chart_type": "gauge",
+                "title": "达标率",
+                "option": {
+                    "title": {"text": "达标率"},
+                    "legend": {"top": top_val},
+                    "series": [{"type": "gauge", "data": [{"name": "A", "value": 90}]}],
+                },
+            }
+        )
+        assert "top" not in cleaned["option"]["legend"]

@@ -2,6 +2,8 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
+简体中文 | [English](README.en.md)
+
 面向 Python AI Agent 与 Markdown 渲染流水线的安全 ECharts YAML 围栏校验、语义化构建与多语言（`zh` / `en`）工具包，与前端 [@tidaltolabs/markdown-echarts](https://github.com/TidaltoLabs/markdown-echarts) 保持 `version: 1` 围栏协议同源。
 
 ## 核心能力

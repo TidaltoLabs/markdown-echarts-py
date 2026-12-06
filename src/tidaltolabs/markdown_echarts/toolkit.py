@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from .builder import (
@@ -43,10 +43,12 @@ class EChartsToolkit:
         locale: str = "zh",
         limits: EChartsSecurityLimits = DEFAULT_SECURITY_LIMITS,
         max_source_bytes: int = MAX_FENCE_SOURCE_BYTES,
+        allowed_themes: Collection[str] | None = None,
     ) -> None:
         self.locale = normalize_locale(locale)
         self.limits = limits
         self.max_source_bytes = max_source_bytes
+        self.allowed_themes = frozenset(allowed_themes) if allowed_themes is not None else None
 
     def assert_safe_json(self, option: Any, *, require_series: bool = False) -> dict[str, Any]:
         """校验并规范化纯 JSON ECharts ``option`` 对象。"""
@@ -63,6 +65,7 @@ class EChartsToolkit:
             source,
             max_source_bytes=self.max_source_bytes,
             limits=self.limits,
+            allowed_themes=self.allowed_themes,
             locale=self.locale,
         )
 
@@ -76,6 +79,7 @@ class EChartsToolkit:
             markdown_text,
             max_source_bytes=self.max_source_bytes,
             limits=self.limits,
+            allowed_themes=self.allowed_themes,
             locale=self.locale,
         )
 

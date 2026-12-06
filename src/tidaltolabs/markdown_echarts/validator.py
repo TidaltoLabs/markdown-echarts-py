@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, TypeGuard
 
@@ -132,6 +132,9 @@ class EChartsSecurityLimits:
     max_array_length: int = 20_000
     max_string_length: int = 100_000
     max_series: int = 32
+    max_hierarchy_nodes: int = 5_000
+    max_graph_nodes: int = 5_000
+    max_graph_edges: int = 10_000
 
 
 DEFAULT_SECURITY_LIMITS = EChartsSecurityLimits()
@@ -346,6 +349,7 @@ def _validate_hierarchy_nodes(
     idx: int,
     *,
     require_leaf_value: bool,
+    max_hierarchy_nodes: int,
     locale: str | None,
 ) -> None:
     roots = item.get("data")
@@ -354,8 +358,15 @@ def _validate_hierarchy_nodes(
     stack: list[tuple[Any, str]] = [
         (node, f"option.series.{idx}.data.{n_idx}") for n_idx, node in enumerate(roots)
     ]
+    visited = 0
     while stack:
         node, path = stack.pop()
+        visited += 1
+        if visited > max_hierarchy_nodes:
+            raise EChartsFenceError(
+                "LIMIT_EXCEEDED",
+                t("err.limit_hierarchy_nodes", locale=locale, idx=idx, max_nodes=max_hierarchy_nodes),
+            )
         if not isinstance(node, dict):
             raise EChartsFenceError("INVALID_OPTION", t("err.hierarchy_node_object", locale=locale, path=path))
         children = node.get("children")
@@ -380,6 +391,8 @@ def _validate_relation_series(
     require_edges: bool,
     require_edge_value: bool,
     default_graph_layout: bool,
+    max_graph_nodes: int,
+    max_graph_edges: int,
     locale: str | None,
 ) -> None:
     data = item.get("data")
@@ -390,6 +403,12 @@ def _validate_relation_series(
         node_values, node_key = nodes, "nodes"
     else:
         raise EChartsFenceError("INVALID_OPTION", t("err.relation_nodes_required", locale=locale, idx=idx))
+
+    if len(node_values) > max_graph_nodes:
+        raise EChartsFenceError(
+            "LIMIT_EXCEEDED",
+            t("err.limit_graph_nodes", locale=locale, idx=idx, max_nodes=max_graph_nodes),
+        )
 
     identifiers: set[str] = set()
     for n_idx, node in enumerate(node_values):
@@ -425,6 +444,12 @@ def _validate_relation_series(
     else:
         return
 
+    if len(edge_values) > max_graph_edges:
+        raise EChartsFenceError(
+            "LIMIT_EXCEEDED",
+            t("err.limit_graph_edges", locale=locale, idx=idx, max_edges=max_graph_edges),
+        )
+
     node_count = len(node_values)
     for e_idx, edge in enumerate(edge_values):
         e_path = f"option.series.{idx}.{edge_key}.{e_idx}"
@@ -453,7 +478,12 @@ def _validate_relation_series(
                 raise EChartsFenceError("INVALID_OPTION", t("err.relation_edge_value", locale=locale, e_path=e_path))
 
 
-def _validate_series_semantics(option: dict[str, Any], *, locale: str | None) -> None:
+def _validate_series_semantics(
+    option: dict[str, Any],
+    *,
+    limits: EChartsSecurityLimits,
+    locale: str | None,
+) -> None:
     """对齐前端 `@tidaltolabs/markdown-echarts` 对全部 17 种系列执行结构与坐标系语义校验。"""
     for idx, item in enumerate(option["series"]):
         stype = item["type"]
@@ -576,9 +606,21 @@ def _validate_series_semantics(option: dict[str, Any], *, locale: str | None) ->
                 locale=locale,
             )
         elif stype == "tree":
-            _validate_hierarchy_nodes(item, idx, require_leaf_value=False, locale=locale)
+            _validate_hierarchy_nodes(
+                item,
+                idx,
+                require_leaf_value=False,
+                max_hierarchy_nodes=limits.max_hierarchy_nodes,
+                locale=locale,
+            )
         elif stype in ("treemap", "sunburst"):
-            _validate_hierarchy_nodes(item, idx, require_leaf_value=True, locale=locale)
+            _validate_hierarchy_nodes(
+                item,
+                idx,
+                require_leaf_value=True,
+                max_hierarchy_nodes=limits.max_hierarchy_nodes,
+                locale=locale,
+            )
         elif stype == "graph":
             coord = item.get("coordinateSystem")
             if coord not in (None, "none"):
@@ -592,6 +634,8 @@ def _validate_series_semantics(option: dict[str, Any], *, locale: str | None) ->
                 require_edges=False,
                 require_edge_value=False,
                 default_graph_layout=True,
+                max_graph_nodes=limits.max_graph_nodes,
+                max_graph_edges=limits.max_graph_edges,
                 locale=locale,
             )
         elif stype == "sankey":
@@ -607,6 +651,8 @@ def _validate_series_semantics(option: dict[str, Any], *, locale: str | None) ->
                 require_edges=True,
                 require_edge_value=True,
                 default_graph_layout=False,
+                max_graph_nodes=limits.max_graph_nodes,
+                max_graph_edges=limits.max_graph_edges,
                 locale=locale,
             )
         elif stype == "chord":
@@ -622,6 +668,8 @@ def _validate_series_semantics(option: dict[str, Any], *, locale: str | None) ->
                 require_edges=True,
                 require_edge_value=True,
                 default_graph_layout=False,
+                max_graph_nodes=limits.max_graph_nodes,
+                max_graph_edges=limits.max_graph_edges,
                 locale=locale,
             )
 
@@ -669,7 +717,7 @@ def assert_safe_echarts_json(
                     "INVALID_OPTION",
                     t("err.series_type_unsupported", locale=locale, idx=idx, stype=repr(stype)),
                 )
-        _validate_series_semantics(normalized, locale=locale)
+        _validate_series_semantics(normalized, limits=limits, locale=locale)
 
     return normalized
 
@@ -701,6 +749,7 @@ def parse_echarts_fence(
     *,
     max_source_bytes: int = MAX_FENCE_SOURCE_BYTES,
     limits: EChartsSecurityLimits = DEFAULT_SECURITY_LIMITS,
+    allowed_themes: Collection[str] | None = None,
     locale: str | None = None,
 ) -> dict[str, Any]:
     """解析并校验 ECharts v1 YAML 围栏正文。"""
@@ -735,11 +784,12 @@ def parse_echarts_fence(
             t("err.fence_version", locale=locale, version=ECHARTS_FENCE_VERSION),
         )
 
+    theme_set = frozenset(allowed_themes) if allowed_themes is not None else VALID_FENCE_THEMES
     theme = parsed.get("theme", "document")
-    if theme not in VALID_FENCE_THEMES:
+    if theme not in theme_set:
         raise EChartsFenceError(
             "INVALID_PROTOCOL",
-            t("err.fence_theme", locale=locale, themes=", ".join(sorted(VALID_FENCE_THEMES))),
+            t("err.fence_theme", locale=locale, themes=", ".join(sorted(theme_set))),
         )
 
     height = parsed.get("height")
@@ -797,6 +847,7 @@ def extract_and_validate_echarts_fences(
     *,
     max_source_bytes: int = MAX_FENCE_SOURCE_BYTES,
     limits: EChartsSecurityLimits = DEFAULT_SECURITY_LIMITS,
+    allowed_themes: Collection[str] | None = None,
     locale: str | None = None,
 ) -> list[dict[str, Any]]:
     """从 Markdown 文本中提取并校验所有合规的 ``echarts`` YAML 围栏。"""
@@ -809,6 +860,7 @@ def extract_and_validate_echarts_fences(
                     raw_yaml,
                     max_source_bytes=max_source_bytes,
                     limits=limits,
+                    allowed_themes=allowed_themes,
                     locale=locale,
                 )
             )

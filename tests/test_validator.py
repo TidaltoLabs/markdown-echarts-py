@@ -7,6 +7,7 @@ import pytest
 from tidaltolabs.markdown_echarts import (
     EChartsFenceError,
     EChartsSecurityLimits,
+    EChartsToolkit,
     assert_safe_echarts_json,
     extract_and_validate_echarts_fences,
     parse_echarts_fence,
@@ -155,3 +156,95 @@ def test_security_policy_precision_limits_and_dataset_refs() -> None:
     )
     assert ds_option["xAxis"] == {}
     assert ds_option["yAxis"] == {}
+
+
+def test_hierarchy_graph_limits_allowed_themes_and_extra_series() -> None:
+    # 1. 层级节点上限 max_hierarchy_nodes
+    with pytest.raises(EChartsFenceError) as err_h:
+        assert_safe_echarts_json(
+            {
+                "series": [
+                    {
+                        "type": "tree",
+                        "data": [{"name": "root", "children": [{"name": "c1"}, {"name": "c2"}]}],
+                    }
+                ]
+            },
+            limits=EChartsSecurityLimits(max_hierarchy_nodes=2),
+            require_series=True,
+        )
+    assert err_h.value.error_code == "LIMIT_EXCEEDED"
+
+    # 2. 关系图节点与边上限 max_graph_nodes / max_graph_edges
+    with pytest.raises(EChartsFenceError) as err_gn:
+        assert_safe_echarts_json(
+            {"series": [{"type": "graph", "data": [{"name": "A"}, {"name": "B"}, {"name": "C"}]}]},
+            limits=EChartsSecurityLimits(max_graph_nodes=2),
+            require_series=True,
+        )
+    assert err_gn.value.error_code == "LIMIT_EXCEEDED"
+
+    with pytest.raises(EChartsFenceError) as err_ge:
+        assert_safe_echarts_json(
+            {
+                "series": [
+                    {
+                        "type": "graph",
+                        "data": [{"name": "A"}, {"name": "B"}],
+                        "links": [{"source": "A", "target": "B"}, {"source": "B", "target": "A"}],
+                    }
+                ]
+            },
+            limits=EChartsSecurityLimits(max_graph_edges=1),
+            require_series=True,
+        )
+    assert err_ge.value.error_code == "LIMIT_EXCEEDED"
+
+    # 3. 自定义主题白名单 allowed_themes
+    kit = EChartsToolkit(locale="en", allowed_themes=("document", "corp-brand"))
+    spec = kit.parse_fence(
+        "version: 1\ntheme: corp-brand\noption:\n  series:\n    - type: bar\n      data: [10, 20]\n"
+    )
+    assert spec["theme"] == "corp-brand"
+
+    # 4. 极坐标、日历、K线与和弦图语义校验
+    polar_opt = assert_safe_echarts_json(
+        {
+            "polar": {},
+            "angleAxis": {"type": "category", "data": ["A", "B"]},
+            "radiusAxis": {},
+            "series": [{"type": "bar", "coordinateSystem": "polar", "data": [10, 20]}],
+        },
+        require_series=True,
+    )
+    assert polar_opt["polar"] == {}
+
+    cal_opt = assert_safe_echarts_json(
+        {
+            "calendar": {"range": "2026"},
+            "visualMap": {"min": 0, "max": 100},
+            "series": [{"type": "heatmap", "coordinateSystem": "calendar", "data": [["2026-01-01", 80]]}],
+        },
+        require_series=True,
+    )
+    assert cal_opt["calendar"]["range"] == "2026"
+
+    kline_opt = assert_safe_echarts_json(
+        {"series": [{"type": "candlestick", "data": [[20, 34, 10, 38]]}]},
+        require_series=True,
+    )
+    assert kline_opt["xAxis"] == {}
+
+    chord_opt = assert_safe_echarts_json(
+        {
+            "series": [
+                {
+                    "type": "chord",
+                    "nodes": [{"name": "N1"}, {"name": "N2"}],
+                    "edges": [{"source": "N1", "target": "N2", "value": 12}],
+                }
+            ]
+        },
+        require_series=True,
+    )
+    assert chord_opt["series"][0]["type"] == "chord"

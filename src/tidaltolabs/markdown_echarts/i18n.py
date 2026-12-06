@@ -31,6 +31,9 @@ _ZH_MESSAGES: dict[str, str] = {
     "err.limit_array": "ECharts option 数组长度超限",
     "err.limit_keys": "ECharts option 对象属性数量超限",
     "err.limit_series": "option.series 数量不能超过 {max_series}",
+    "err.limit_hierarchy_nodes": "option.series.{idx} 层级节点总数不能超过 {max_nodes}",
+    "err.limit_graph_nodes": "option.series.{idx} 关系图节点数量不能超过 {max_nodes}",
+    "err.limit_graph_edges": "option.series.{idx} 关系边数量不能超过 {max_edges}",
     # Option 安全与白名单校验
     "err.non_finite_number": "option.{path} 必须是有限数值",
     "err.unsafe_text": "ECharts option 包含被禁止的危险脚本或外部资源引用",
@@ -191,6 +194,9 @@ _EN_MESSAGES: dict[str, str] = {
     "err.limit_array": "ECharts option array exceeds maximum allowed length",
     "err.limit_keys": "ECharts option object exceeds maximum allowed key count",
     "err.limit_series": "option.series cannot contain more than {max_series} items",
+    "err.limit_hierarchy_nodes": "option.series.{idx} exceeds maximum hierarchy node count of {max_nodes}",
+    "err.limit_graph_nodes": "option.series.{idx} exceeds maximum graph node count of {max_nodes}",
+    "err.limit_graph_edges": "option.series.{idx} exceeds maximum graph edge count of {max_edges}",
     # Option 安全与白名单校验
     "err.non_finite_number": "option.{path} must be a finite number",
     "err.unsafe_text": "ECharts option contains forbidden script or external resource reference",

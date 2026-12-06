@@ -1,0 +1,25 @@
+tidaltolabs-markdown-echarts
+Copyright 2026 TidaltoLabs
+
+This product includes software developed by TidaltoLabs and contributors.
+
+The original project code and documentation are licensed under the Apache
+License, Version 2.0 (see LICENSE).
+
+## 第三方依赖
+
+本包不打包任何第三方代码。以下依赖由 pip / uv 单独安装，各自按其许可证分发：
+
+运行时依赖（dependencies）：
+
+- PyYAML — MIT License
+
+开发依赖（dev extras，不进入发布产物）：
+
+- pytest — MIT License
+- pytest-cov — MIT License
+- ruff — MIT License
+- mypy — MIT License
+- types-PyYAML — Apache License 2.0
+
+具体版本范围以 pyproject.toml 为准。
