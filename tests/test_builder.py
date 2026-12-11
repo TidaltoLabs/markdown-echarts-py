@@ -412,3 +412,66 @@ def test_builder_edge_cases_table_pie_and_legend_cleanup() -> None:
             }
         )
         assert "top" not in cleaned["option"]["legend"]
+
+
+def test_percent_stack_mode_normalizes_to_exact_100_percent_and_validates_negatives() -> None:
+    """验证 stack_mode='percent' 采用最大余数法精确归一化至 100.0%，并拦截饼图及百分比堆叠负值。"""
+    pct_spec = build_chart_from_tool_args(
+        {
+            "chart_type": "bar",
+            "title": "各采油厂年龄结构占比",
+            "stack_mode": "percent",
+            "categories": ["第一采油厂", "第二采油厂", "第三采油厂"],
+            "series": [
+                {"name": "35岁以下", "values": [1, 300, 0]},
+                {"name": "35-50岁", "values": [1, 500, 0]},
+                {"name": "50岁以上", "values": [1, 200, 0]},
+            ],
+        }
+    )
+    series = pct_spec["option"]["series"]
+    assert all(s["stack"] == "total" for s in series)
+    # 1:1:1 均分在最大余数法下总和严格等于 100.00%
+    col0_sum = round(sum(s["data"][0] for s in series), 2)
+    col1_sum = round(sum(s["data"][1] for s in series), 2)
+    col2_sum = round(sum(s["data"][2] for s in series), 2)
+    assert col0_sum == 100.0
+    assert col1_sum == 100.0
+    assert col2_sum == 0.0
+    assert pct_spec["option"]["yAxis"]["min"] == 0
+    assert pct_spec["option"]["yAxis"]["max"] == 100
+    assert pct_spec["option"]["yAxis"]["axisLabel"] == {"formatter": "{value}%"}
+
+    # 饼图负值必须拦截并给出 fix_hint
+    with pytest.raises(EChartsFenceError) as pie_err:
+        build_chart_from_tool_args(
+            {
+                "chart_type": "pie",
+                "title": "异常饼图",
+                "categories": ["A", "B"],
+                "series": [{"name": "值", "values": [-10, 50]}],
+            }
+        )
+    assert pie_err.value.error_code == "CHART_SCHEMA_INVALID"
+    assert pie_err.value.fix_hint is not None
+
+    # 百分比堆叠柱状图负值必须拦截
+    with pytest.raises(EChartsFenceError):
+        build_chart_from_tool_args(
+            {
+                "chart_type": "bar",
+                "title": "负值百分比",
+                "stack_mode": "percent",
+                "categories": ["A", "B"],
+                "series": [{"name": "正常", "values": [-5, 20]}, {"name": "异常", "values": [10, 30]}],
+            }
+        )
+
+    # build_chart_from_table 对纯二维表末行通用「合计」直推饼图做脚注过滤
+    tbl_pie = build_chart_from_table(
+        headers=["分厂", "人数"],
+        rows=[["一厂", 100], ["二厂", 200], ["合计", 300]],
+        chart_spec={"chart_type": "pie", "title": "分厂占比"},
+    )
+    assert tbl_pie is not None
+    assert [d["name"] for d in tbl_pie["option"]["series"][0]["data"]] == ["一厂", "二厂"]

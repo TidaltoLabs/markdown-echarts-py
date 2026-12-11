@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- 强化 `get_basic_chart_parameters_schema()` 与 `get_advanced_chart_parameters_schema()` 的工具调用语义约束：明确 `pie` 结构占比图与同组 `stack` 分层堆叠严禁混入父级总计/合计行或总计系列，总计数值须通过正文或 `stat` 指标卡呈现。
+- 为基础柱状图新增 `stack_mode` 参数（`value` / `percent`），支持 `stack_mode="percent"` 由底座精确归一化计算 0~100% 分层占比（最大余数法消尾差并自动配置 `{value}%` 坐标轴）。
+- 补齐 `pie` 与百分比堆叠柱状图的非负数学不变量校验与 `fix_hint` 自愈引导；`build_chart_from_table()` 直推饼图补充通用汇总脚注过滤。
+
 ## 0.1.0
 
 - 首次发布 `tidaltolabs-markdown-echarts`（PEP 420 命名空间包 `tidaltolabs.markdown_echarts`）。

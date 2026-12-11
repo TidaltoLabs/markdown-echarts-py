@@ -162,6 +162,16 @@ def get_basic_chart_parameters_schema(
                     "required": ["name", "values"],
                 },
             },
+            "stack_mode": {
+                "type": "string",
+                "enum": ["value", "percent"],
+                "description": _desc(
+                    "schema.basic.stack_mode",
+                    "basic.stack_mode",
+                    locale=locale,
+                    overrides=description_overrides,
+                ),
+            },
             "stat_value": {
                 "type": ["number", "string"],
                 "description": _desc(

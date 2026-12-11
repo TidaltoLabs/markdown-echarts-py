@@ -98,5 +98,9 @@ def test_toolkit_full_method_surface() -> None:
     assert tbl_chart is not None and tbl_chart["chart_type"] == "bar"
 
     assert kit.get_basic_fix_hint()
-    assert kit.get_basic_parameters_schema()["required"] == ["chart_type", "title"]
+    params_schema = kit.get_basic_parameters_schema()
+    assert params_schema["required"] == ["chart_type", "title"]
+    assert "stack_mode" in params_schema["properties"]
+    assert params_schema["properties"]["stack_mode"]["enum"] == ["value", "percent"]
+    assert "互斥" in params_schema["properties"]["categories"]["description"]
     assert kit.get_advanced_parameters_schema()["required"] == ["chart_type", "title", "option"]

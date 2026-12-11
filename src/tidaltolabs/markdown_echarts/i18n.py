@@ -102,8 +102,14 @@ _ZH_MESSAGES: dict[str, str] = {
     "err.advanced_option_required": "必须提供标准 ECharts 纯 JSON 配置对象 `option`",
     "err.combo_min_series": "combo 柱折/多系列组合图须提供至少 2 个 line/bar 系列",
     "err.advanced_series_type_mismatch": "option.series 中缺少与 chart_type={chart_type} 对应的系列类型",
+    "err.pie_negative_value": "pie 饼图所有数值必须为非负数（当前存在负值）",
+    "err.percent_stack_negative_value": "百分比堆叠柱状图（stack_mode=percent）所有数值必须为非负数",
+    "err.invalid_stack_mode": "stack_mode 仅支持 value 或 percent",
     # 自愈 fix_hint 文案
-    "hint.basic": "请核对 categories 与 series.values 长度一致、数值类型正确及必填 title/chart_type 后重试",
+    "hint.basic": (
+        "请核对 categories 与 series.values 长度一致、数值非负（pie / stack_mode=percent）、"
+        "严格遵循同级互斥拆分（勿将合计/总计/全量父节点混入饼图或堆叠分项）后重试"
+    ),
     "hint.advanced.combo": (
         "combo 组合图至少需要 2 个 line/bar 系列，若量纲不同建议配置双 yAxis 数组并通过 yAxisIndex=1 绑定右轴"
     ),
@@ -141,17 +147,32 @@ _ZH_MESSAGES: dict[str, str] = {
         "根据已核实的数据生成安全校验通过的可视化图表（趋势折线、柱状对比、占比饼图或核心指标卡），"
         "输出结构化 ECharts 规格与标准 echarts YAML 围栏。"
     ),
-    "schema.basic.chart_type": "图表类型：line(趋势折线)、bar(柱状对比)、pie(结构占比)、stat(核心指标卡)",
+    "schema.basic.chart_type": (
+        "图表类型：line(趋势折线)、bar(分组/堆叠柱状对比)、pie(互斥分项结构占比)、stat(核心总计/单指标卡)。"
+        "若同时存在整体总计（如全油田/合计）与下级分项，总计用正文或 stat 卡片表达，pie/堆叠图仅传互斥下级分项"
+    ),
     "schema.basic.title": "清晰简洁的图表标题",
     "schema.basic.x_axis_name": "可选：横轴名称（如年份、日期、分类维度）",
     "schema.basic.y_axis_name": "可选：纵轴单位或名称（如人数、金额、%）",
     "schema.basic.y_min": "可选：纵轴最小值",
     "schema.basic.y_max": "可选：纵轴最大值",
-    "schema.basic.categories": "X 轴或饼图维度分类标签列表（与每个 series.values 一一对应）",
+    "schema.basic.categories": (
+        "X 轴或饼图维度分类标签列表（与每个 series.values 一一对应）。"
+        "注意：当 chart_type=pie 或使用 series.stack 分层堆叠时，categories 必须是同一层级的互斥组成子项，"
+        "严禁把父级汇总项/全量/总计（如全油田、合计、总计）与下属分项并列传入，以免占比被总计行稀释或压扁分项"
+    ),
     "schema.basic.series_name": "指标系列名称",
     "schema.basic.series_values": "与 categories 等长的数值列表",
     "schema.basic.series_smooth": "仅 line 适用，是否平滑曲线（默认 true）",
-    "schema.basic.series_stack": "可选：堆叠分组名",
+    "schema.basic.series_stack": (
+        "可选：堆叠分组名（仅当同一类别需按互斥维度拆分层级时使用，如正常+异常；"
+        "严禁将「总人数/合计」系列与分项系列填入同一个 stack 分组名）"
+    ),
+    "schema.basic.stack_mode": (
+        "可选（仅 chart_type=bar 且启用堆叠时生效）：value(默认，按原始绝对值堆叠)、"
+        "percent(由图表工具按各分类柱总和精确计算 0~100% 归一化分层占比并输出百分比坐标轴，"
+        "适用于对比不同主体内部构成比例)"
+    ),
     "schema.basic.mark_lines": "可选：横向参考线（如达标线或警戒线）",
     "schema.basic.stat_value": "仅 chart_type=stat 时使用的核心指标值",
     "schema.basic.stat_unit": "可选：stat 指标单位",
@@ -168,6 +189,7 @@ _ZH_MESSAGES: dict[str, str] = {
     "schema.advanced.title": "清晰简洁的高级图表标题",
     "schema.advanced.option": (
         "标准 ECharts 纯 JSON 配置对象（仅传数据、坐标系与业务语义字段，如 xAxis/yAxis/series/radar/visualMap/legend；"
+        "若含饼图或同组 stack 堆叠，须保证分项互斥且不混入父级总计/全量行；"
         "建议避免硬编码 backgroundColor 与 textStyle.color 以便渲染端自适应暗色主题；"
         "双轴 combo 用双 yAxis + yAxisIndex=1；radar 须有 radar.indicator；"
         "heatmap/boxplot 须传三/五元数组；sankey 须含 nodes/links；禁用 JS 函数与 HTML）"
@@ -267,10 +289,16 @@ _EN_MESSAGES: dict[str, str] = {
     "err.advanced_option_required": "A plain JSON ECharts configuration object `option` is required",
     "err.combo_min_series": "combo chart requires at least 2 line/bar series",
     "err.advanced_series_type_mismatch": "option.series is missing a series matching chart_type={chart_type}",
+    "err.pie_negative_value": "All pie slice values must be non-negative",
+    "err.percent_stack_negative_value": (
+        "All values in percentage stacked bars (stack_mode=percent) must be non-negative"
+    ),
+    "err.invalid_stack_mode": "stack_mode must be either 'value' or 'percent'",
     # 自愈 fix_hint 文案
     "hint.basic": (
-        "Ensure categories and each series.values have the same length, numeric values are valid, "
-        "and required title/chart_type fields are provided."
+        "Ensure categories and each series.values have the same length, values are non-negative for pie or "
+        "stack_mode=percent, and only mutually exclusive peer items are included "
+        "(do not mix parent/total rows into pie or stacks)."
     ),
     "hint.advanced.combo": (
         "combo chart requires at least 2 line/bar series; for dual scales, provide a 2-element yAxis array "
@@ -315,17 +343,31 @@ _EN_MESSAGES: dict[str, str] = {
         "Generate a security-validated visualization chart (line, bar, pie, or stat KPI card) from verified data, "
         "returning a structured ECharts specification and standard ```echarts YAML fence."
     ),
-    "schema.basic.chart_type": "Chart type: line (trend), bar (comparison), pie (share), or stat (KPI card)",
+    "schema.basic.chart_type": (
+        "Chart type: line (trend), bar (comparison/stacked), pie (mutually exclusive part-to-whole share), "
+        "or stat (overall total/KPI card). If both a grand total and sub-items exist, "
+        "put the total in prose or stat, not in pie/stack."
+    ),
     "schema.basic.title": "Clear, concise chart title",
     "schema.basic.x_axis_name": "Optional X-axis label (e.g. Year, Date, Category)",
     "schema.basic.y_axis_name": "Optional Y-axis unit or label (e.g. Users, USD, %)",
     "schema.basic.y_min": "Optional Y-axis minimum value",
     "schema.basic.y_max": "Optional Y-axis maximum value",
-    "schema.basic.categories": "Dimension category labels for X-axis or pie slices matching each series.values",
+    "schema.basic.categories": (
+        "Dimension category labels for X-axis or pie slices matching each series.values. For pie or stacked bars, "
+        "categories MUST be mutually exclusive peer items—"
+        "never include parent/aggregate/All/Total rows alongside parts."
+    ),
     "schema.basic.series_name": "Series display name",
     "schema.basic.series_values": "Numeric values array matching categories length",
     "schema.basic.series_smooth": "Applicable to line charts only: smooth curve (default true)",
-    "schema.basic.series_stack": "Optional stack group name",
+    "schema.basic.series_stack": (
+        "Optional stack group name for mutually exclusive part series; never place a total series into the same stack."
+    ),
+    "schema.basic.stack_mode": (
+        "Optional for stacked bar charts: 'value' (default absolute stack) or 'percent' "
+        "(tool computes exact 0-100% normalized part shares per category)."
+    ),
     "schema.basic.mark_lines": "Optional horizontal reference lines (e.g. target or threshold)",
     "schema.basic.stat_value": "Primary metric value used when chart_type=stat",
     "schema.basic.stat_unit": "Optional unit label for stat KPI card",
@@ -340,8 +382,9 @@ _EN_MESSAGES: dict[str, str] = {
     "schema.advanced.title": "Clear, concise title for the advanced chart",
     "schema.advanced.option": (
         "Standard plain-JSON ECharts option object (data, coordinate axes, and semantic components such as "
-        "xAxis/yAxis/series/radar/visualMap/legend; avoid hardcoding backgroundColor or textStyle.color so "
-        "renderers can apply dark/light themes cleanly; no JS functions or HTML tags)."
+        "xAxis/yAxis/series/radar/visualMap/legend; for pie/stacked bars, keep parts mutually exclusive "
+        "without parent/total rows; avoid hardcoding backgroundColor or textStyle.color so renderers can apply "
+        "dark/light themes cleanly; no JS functions or HTML tags)."
     ),
     "schema.advanced.height": "Optional chart height in pixels (200..900, default 400)",
 }

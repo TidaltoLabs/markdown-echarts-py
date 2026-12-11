@@ -26,6 +26,7 @@ _ADVANCED_CHART_TYPE_SET = frozenset(ADVANCED_CHART_TYPES)
 _NUMERIC_CLEAN_RE = re.compile(r"[,%\s]")
 _ID_HEADER_TOKENS = ("id", "code", "编码", "工号", "序号", "电话", "手机", "身份证")
 _TIME_HEADER_TOKENS = ("date", "day", "month", "time", "日期", "月份", "时间")
+_TABLE_FOOTER_TOTAL_TOKENS = frozenset({"合计", "总计", "小计", "汇总", "总和", "total", "grand total", "all"})
 
 
 def get_basic_chart_fix_hint(*, locale: str | None = None) -> str:
@@ -132,6 +133,62 @@ def autofix_combo_dual_y_axis(option: dict[str, Any]) -> None:
             s["yAxisIndex"] = 1
 
 
+def _normalize_percent_stacks(
+    built_series: list[dict[str, Any]],
+    category_count: int,
+    *,
+    locale: str | None,
+    hint: str,
+) -> None:
+    """按堆叠分组逐列精确归一化为 0~100% 分层占比（采用最大余数法保证非零列总和严格为 100.0）。"""
+    # 按 stack 分组；若单组含未声明 stack 的柱图系列，在百分比模式下统一归入默认组 "total"
+    for s_obj in built_series:
+        if not s_obj.get("stack"):
+            s_obj["stack"] = "total"
+
+    stack_groups: dict[str, list[dict[str, Any]]] = {}
+    for s_obj in built_series:
+        stack_groups.setdefault(str(s_obj["stack"]), []).append(s_obj)
+
+    for grp_series in stack_groups.values():
+        # 校验同组所有数值均非负
+        for s_obj in grp_series:
+            for v in s_obj["data"]:
+                if v is not None and float(v) < 0:
+                    raise EChartsFenceError(
+                        "CHART_SCHEMA_INVALID",
+                        t("err.percent_stack_negative_value", locale=locale),
+                        fix_hint=hint,
+                    )
+        for col_idx in range(category_count):
+            col_vals = [
+                max(0.0, float(s_obj["data"][col_idx])) if s_obj["data"][col_idx] is not None else 0.0
+                for s_obj in grp_series
+            ]
+            col_sum = sum(col_vals)
+            if col_sum <= 0:
+                for s_obj in grp_series:
+                    if s_obj["data"][col_idx] is not None:
+                        s_obj["data"][col_idx] = 0.0
+                continue
+
+            # 放大到百分之一（即 10000 单位代表 100.00%），使用最大余数法消除四舍五入尾差
+            exact_units = [(v / col_sum) * 10000.0 for v in col_vals]
+            floored = [math.floor(u) for u in exact_units]
+            remainder = 10000 - sum(floored)
+            if remainder > 0:
+                order = sorted(
+                    range(len(exact_units)),
+                    key=lambda idx: (exact_units[idx] - floored[idx], col_vals[idx]),
+                    reverse=True,
+                )
+                for idx in order[:remainder]:
+                    floored[idx] += 1
+            for s_idx, s_obj in enumerate(grp_series):
+                if s_obj["data"][col_idx] is not None:
+                    s_obj["data"][col_idx] = round(floored[s_idx] / 100.0, 2)
+
+
 def build_chart_from_table(
     headers: Sequence[str],
     rows: Sequence[Sequence[Any]],
@@ -228,9 +285,19 @@ def build_chart_from_table(
 
     if ctype == "pie":
         y_col = numeric_cols[0]
+        # 仅面向无 LLM 参与的二维表直推：剥离 SQL ROLLUP 常见的明确末/首行汇总脚注
+        effective_indices = list(range(len(rows)))
+        if len(rows) >= 3:
+            filtered = [
+                i
+                for i in effective_indices
+                if x_data[i].strip().lower() not in _TABLE_FOOTER_TOTAL_TOKENS
+            ]
+            if len(filtered) >= 2:
+                effective_indices = filtered
         pie_data = [
-            {"name": x_data[i], "value": _parse_number(rows[i][y_col]) or 0}
-            for i in range(len(rows))
+            {"name": x_data[i], "value": max(0, _parse_number(rows[i][y_col]) or 0)}
+            for i in effective_indices
         ]
         raw_opt: dict[str, Any] = {
             "series": [{"name": str(headers[y_col]), "type": "pie", "data": pie_data}],
@@ -363,11 +430,19 @@ def build_chart_from_tool_args(
                         pie_data.append({"name": str(item["name"]), "value": 0 if num is None else num})
             if not pie_data:
                 raise _fail("CHART_SCHEMA_INVALID", "err.pie_data_required")
+            if any(float(item["value"]) < 0 for item in pie_data):
+                raise _fail("CHART_SCHEMA_INVALID", "err.pie_negative_value")
             raw_opt: dict[str, Any] = {
                 "title": {"text": title, "left": "center"},
                 "series": [{"name": s_name, "type": "pie", "data": pie_data}],
             }
         else:
+            raw_stack_mode = args.get("stack_mode")
+            stack_mode = str(raw_stack_mode or "value").strip().lower()
+            if stack_mode not in ("value", "percent"):
+                raise _fail("CHART_SCHEMA_INVALID", "err.invalid_stack_mode")
+            if stack_mode == "percent" and chart_type != "bar":
+                stack_mode = "value"
             if not categories:
                 raise _fail("CHART_SCHEMA_INVALID", "err.categories_required", chart_type=chart_type)
             if len(categories) > 80:
@@ -424,15 +499,29 @@ def build_chart_from_tool_args(
                 built_series.append(s_obj)
                 legend_names.append(s_name)
 
+            if stack_mode == "percent":
+                _normalize_percent_stacks(built_series, len(categories), locale=locale, hint=hint)
+
             x_name = str(args.get("x_axis_name") or "").strip()
-            y_name = str(args.get("y_axis_name") or "").strip()
+            y_name = str(args.get("y_axis_name") or ("占比 (%)" if stack_mode == "percent" else "")).strip()
             y_axis: dict[str, Any] = {"type": "value"}
             if y_name:
                 y_axis["name"] = y_name
-            if isinstance(args.get("y_min"), (int, float)) and not isinstance(args.get("y_min"), bool):
-                y_axis["min"] = args["y_min"]
-            if isinstance(args.get("y_max"), (int, float)) and not isinstance(args.get("y_max"), bool):
-                y_axis["max"] = args["y_max"]
+            y_min_val = args.get("y_min")
+            y_max_val = args.get("y_max")
+            if stack_mode == "percent":
+                y_axis["min"] = (
+                    y_min_val if isinstance(y_min_val, (int, float)) and not isinstance(y_min_val, bool) else 0
+                )
+                y_axis["max"] = (
+                    y_max_val if isinstance(y_max_val, (int, float)) and not isinstance(y_max_val, bool) else 100
+                )
+                y_axis["axisLabel"] = {"formatter": "{value}%"}
+            else:
+                if isinstance(y_min_val, (int, float)) and not isinstance(y_min_val, bool):
+                    y_axis["min"] = y_min_val
+                if isinstance(y_max_val, (int, float)) and not isinstance(y_max_val, bool):
+                    y_axis["max"] = y_max_val
 
             raw_opt = {
                 "title": {"text": title, "left": "center"},
