@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0 - 2026-12-15
+
+- 随 `markdown-kit` 全生态锁步统一升级版本号至 `0.6.0`（与 `@tidaltolabs/markdown-echarts@0.6.0` 保持跨端协议基线对齐）。
+
 ## 0.2.0
 
 - 强化 `get_basic_chart_parameters_schema()` 与 `get_advanced_chart_parameters_schema()` 的工具调用语义约束：明确 `pie` 结构占比图与同组 `stack` 分层堆叠严禁混入父级总计/合计行或总计系列，总计数值须通过正文或 `stat` 指标卡呈现。
