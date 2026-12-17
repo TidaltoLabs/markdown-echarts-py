@@ -9,11 +9,14 @@ import pytest
 from tidaltolabs.markdown_echarts import (
     ADVANCED_CHART_TYPES,
     EChartsFenceError,
+    TableChartPolicy,
     build_advanced_chart_from_tool_args,
     build_chart_from_table,
     build_chart_from_tool_args,
+    compute_chart_fingerprint,
     extract_and_validate_echarts_fences,
     get_advanced_chart_fix_hint,
+    is_all_zero_option,
 )
 
 
@@ -475,3 +478,172 @@ def test_percent_stack_mode_normalizes_to_exact_100_percent_and_validates_negati
     )
     assert tbl_pie is not None
     assert [d["name"] for d in tbl_pie["option"]["series"][0]["data"]] == ["一厂", "二厂"]
+
+
+def test_table_chart_policy_quality_gates_and_dual_axis() -> None:
+    """验证 TableChartPolicy 全 0 裁剪、纯数字年份轴、UUID/高重复拦截、自动双 Y 轴与指纹去重。"""
+    policy = TableChartPolicy(
+        extra_config_metric_tokens=("排序号",),
+        extra_readable_dim_tokens=("部门名称",),
+    )
+
+    # 1. 全 0 列裁剪 & 纯 0 整表拦截
+    pruned = build_chart_from_table(
+        headers=["日期", "异常数", "有效人数", "排序号"],
+        rows=[
+            ["2026-01", "0", "120", "1"],
+            ["2026-02", "0", "150", "2"],
+        ],
+        policy=policy,
+    )
+    assert pruned is not None
+    assert [s["name"] for s in pruned["option"]["series"]] == ["有效人数"]
+
+    all_zero = build_chart_from_table(
+        headers=["日期", "异常数"],
+        rows=[["2026-01", "0"], ["2026-02", "0.0"]],
+        policy=policy,
+    )
+    assert all_zero is None
+
+    # 2. 纯数字年份识别为时间 X 轴而非数值 Y 轴
+    year_trend = build_chart_from_table(
+        headers=["年份", "产量"],
+        rows=[["2023", "100"], ["2024", "130"], ["2025", "160"]],
+        policy=policy,
+    )
+    assert year_trend is not None
+    assert year_trend["chart_type"] == "line"
+    assert year_trend["option"]["xAxis"]["data"] == ["2023", "2024", "2025"]
+    assert [s["name"] for s in year_trend["option"]["series"]] == ["产量"]
+
+    # 3. UUID / 哈希编码 X 轴拦截 & 自动切换后续可读维度
+    uuid_only = build_chart_from_table(
+        headers=["记录编码", "人数"],
+        rows=[
+            ["550e8400-e29b-41d4-a716-446655440000", "10"],
+            ["550e8400-e29b-41d4-a716-446655440001", "20"],
+        ],
+        policy=policy,
+    )
+    assert uuid_only is None
+
+    fallback_dim = build_chart_from_table(
+        headers=["编码", "部门名称", "人数"],
+        rows=[
+            ["DEPT_00012A", "研发一部", "45"],
+            ["DEPT_00012B", "研发二部", "60"],
+        ],
+        policy=policy,
+    )
+    assert fallback_dim is not None
+    assert fallback_dim["option"]["xAxis"]["data"] == ["研发一部", "研发二部"]
+
+    # 4. 高重复明细表拦截
+    dup_detail = build_chart_from_table(
+        headers=["车间", "得分"],
+        rows=[
+            ["一车间", "90"],
+            ["一车间", "91"],
+            ["一车间", "92"],
+            ["二车间", "88"],
+        ],
+        policy=policy,
+    )
+    assert dup_detail is None
+
+    # 5. 比率列自动拆分右 Y 轴（combo）
+    ratio_combo = build_chart_from_table(
+        headers=["部门名称", "到课人次", "完成率"],
+        rows=[
+            ["甲组", "1200", "92.5%"],
+            ["乙组", "980", "88.0%"],
+        ],
+        policy=policy,
+    )
+    assert ratio_combo is not None
+    assert ratio_combo["chart_type"] == "combo"
+    assert isinstance(ratio_combo["option"]["yAxis"], list)
+    assert len(ratio_combo["option"]["yAxis"]) == 2
+    assert ratio_combo["option"]["series"][0]["yAxisIndex"] == 0
+    assert ratio_combo["option"]["series"][1]["yAxisIndex"] == 1
+    assert ratio_combo["option"]["series"][1]["type"] == "line"
+    assert len(extract_and_validate_echarts_fences(ratio_combo["yaml_fence"])) == 1
+
+    # 5b. 回归验证："成功率" 含 "功率" 仍识别为比率；"market_share" 含 "sha" 仍保留为数值指标
+    edge_combo = build_chart_from_table(
+        headers=["部门名称", "任务数", "成功率", "market_share"],
+        rows=[
+            ["甲组", "500", "92.5%", "35.0"],
+            ["乙组", "420", "88.0%", "28.5"],
+        ],
+        policy=policy,
+    )
+    assert edge_combo is not None
+    assert edge_combo["chart_type"] == "combo"
+    right_names = [
+        s["name"] for s in edge_combo["option"]["series"] if s.get("yAxisIndex") == 1
+    ]
+    assert "成功率" in right_names
+    assert "market_share" in right_names
+
+    # 5c. 回归验证：显式 chart_type="combo" 未触发双轴拆分时应安全回退，不标错单轴图类型
+    fallback_ctype = build_chart_from_table(
+        headers=["部门名称", "任务数"],
+        rows=[["甲组", "500"], ["乙组", "420"]],
+        chart_spec={"chart_type": "combo", "title": "回退校验"},
+        policy=policy,
+    )
+    assert fallback_ctype is not None
+    assert fallback_ctype["chart_type"] == "bar"
+
+    # 5d. policy=None 100% 向后兼容：全 0、年份纯数字与高重复明细保持旧默认路径
+    legacy_zero = build_chart_from_table(
+        headers=["年份", "异常数"],
+        rows=[["2023", "0"], ["2024", "0"]],
+    )
+    assert legacy_zero is None  # 无剩余 label 列按旧规则返回 None
+
+    # 6. >= 20x 跨量级自动拆左右轴
+    mag_combo = build_chart_from_table(
+        headers=["部门名称", "营收金额", "人均产出"],
+        rows=[
+            ["甲组", "50000", "120"],
+            ["乙组", "42000", "110"],
+        ],
+        policy=policy,
+    )
+    assert mag_combo is not None
+    assert mag_combo["chart_type"] == "combo"
+    assert mag_combo["option"]["series"][0]["yAxisIndex"] == 0
+    assert mag_combo["option"]["series"][1]["yAxisIndex"] == 1
+    assert len(extract_and_validate_echarts_fences(mag_combo["yaml_fence"])) == 1
+
+    # 7. is_all_zero_option & compute_chart_fingerprint（覆盖散点、pie、层级 children 与 stat.items）
+    assert is_all_zero_option({"series": [{"type": "bar", "data": [0, 0.0, None]}]}) is True
+    assert is_all_zero_option({"series": [{"type": "bar", "data": [0, 1]}]}) is False
+    assert is_all_zero_option({"series": [{"type": "scatter", "data": [[20, 0]]}]}) is False
+    assert is_all_zero_option({"series": [{"type": "pie", "data": [{"name": "A", "value": 0}]}]}) is True
+    assert is_all_zero_option(
+        {"series": [{"type": "treemap", "data": [{"name": "P", "value": 0, "children": [{"value": 5}]}]}]}
+    ) is False
+    assert is_all_zero_option({"value": 0}) is True
+    assert is_all_zero_option({"value": 0, "items": [{"label": "明细", "value": 3}]}) is False
+    fp1 = compute_chart_fingerprint(
+        {
+            "xAxis": {"type": "category", "data": ["A", "B"]},
+            "series": [{"name": "S", "type": "bar", "data": [10, 20]}],
+            "title": {"text": "标题1"},
+        }
+    )
+    fp2 = compute_chart_fingerprint(
+        {
+            "title": {"text": "标题2"},
+            "series": [{"data": [10, 20], "type": "bar", "name": "S"}],
+            "xAxis": {"data": ["A", "B"], "type": "category"},
+        }
+    )
+    assert fp1 == fp2
+    fp_stat1 = compute_chart_fingerprint({"metricName": "总量", "value": 10, "items": [{"label": "A", "value": 10}]})
+    fp_stat2 = compute_chart_fingerprint({"metricName": "总量", "value": 10, "items": [{"label": "B", "value": 10}]})
+    assert fp_stat1 != fp_stat2

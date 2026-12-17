@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1 - 2026-12-17
+
+- 新增通用可配置 `TableChartPolicy`（全 0 指标列裁剪、纯数字年份/月份时间轴识别、UUID/哈希/编码 X 轴拦截、明细高重复率门禁、比率与 `>=20×` 跨量级自动双 Y 轴 `combo` 拆分及领域词表扩展参数），`build_chart_from_table(..., policy=...)` 支持一键开启；
+- 新增并导出 `is_all_zero_option()` 与 `compute_chart_fingerprint()`；
+- 随 `markdown-kit` 全生态锁步统一升版至 `0.7.1`。
+
 ## 0.7.0 - 2026-12-17
 
 - 对齐未知主题错误码为 `UNKNOWN_THEME`，新增 `repair_ai_echarts_yaml` 与单对象 `series` 归一化，并通过 ECharts v1 全部 19 条黄金契约校验。

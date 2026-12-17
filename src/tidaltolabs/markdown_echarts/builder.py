@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from .errors import EChartsFenceError
@@ -25,8 +28,138 @@ from .validator import (
 _ADVANCED_CHART_TYPE_SET = frozenset(ADVANCED_CHART_TYPES)
 _NUMERIC_CLEAN_RE = re.compile(r"[,%\s]")
 _ID_HEADER_TOKENS = ("id", "code", "编码", "工号", "序号", "电话", "手机", "身份证")
+_POLICY_EXTRA_ID_HEADER_TOKENS = (
+    "uuid",
+    "guid",
+    "hash",
+    "md5",
+    "sha1",
+    "sha256",
+    "sha512",
+    "sha-1",
+    "sha-256",
+    "编号",
+    "代码",
+)
 _TIME_HEADER_TOKENS = ("date", "day", "month", "time", "日期", "月份", "时间")
+_POLICY_EXTRA_TIME_HEADER_TOKENS = ("year", "年份", "年度")
+_NUMERIC_TIME_HEADER_TOKENS = ("year", "month", "年份", "年度", "月份")
+_RATIO_HEADER_TOKENS = (
+    "率",
+    "占比",
+    "比例",
+    "比重",
+    "百分比",
+    "同比",
+    "环比",
+    "%",
+    "rate",
+    "ratio",
+    "pct",
+    "percent",
+    "share",
+)
+_NON_RATIO_TOKENS = ("倍率", "频率", "汇率", "电功率", "有功功率", "无功功率", "输入功率", "输出功率", "速率")
+_HEX_OR_UUID_RE = re.compile(
+    r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})$",
+    re.IGNORECASE,
+)
+_RAW_ALNUM_CODE_RE = re.compile(
+    r"^(?=[A-Za-z0-9_-]{8,}$)(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_-]+$"
+)
 _TABLE_FOOTER_TOTAL_TOKENS = frozenset({"合计", "总计", "小计", "汇总", "总和", "total", "grand total", "all"})
+
+
+@dataclass(frozen=True)
+class TableChartPolicy:
+    """二维表自动推图的质量门禁与智能双轴策略（零特定业务领域硬编码）。"""
+
+    prune_all_zero_series: bool = True
+    recognize_numeric_time_axis: bool = True
+    reject_id_or_hash_axis: bool = True
+    max_category_dup_ratio: float | None = 0.35
+    dual_y_axis_ratio_split: bool = True
+    dual_y_axis_magnitude_threshold: float = 20.0
+    max_rows: int = 60
+    max_series: int = 5
+    extra_id_header_tokens: tuple[str, ...] = ()
+    extra_time_header_tokens: tuple[str, ...] = ()
+    extra_numeric_time_headers: tuple[str, ...] = ()
+    extra_readable_dim_tokens: tuple[str, ...] = ()
+    extra_ratio_header_tokens: tuple[str, ...] = ()
+    extra_config_metric_tokens: tuple[str, ...] = ()
+
+
+def _iter_option_numeric_values(value: Any) -> list[float]:
+    """递归提取 ECharts `series[].data` 或 `stat` 载荷中的有限数值列表。"""
+    out: list[float] = []
+    if isinstance(value, bool):
+        return out
+    if isinstance(value, (int, float)):
+        fval = float(value)
+        if math.isfinite(fval):
+            out.append(fval)
+        return out
+    if isinstance(value, Mapping):
+        if "value" in value:
+            out.extend(_iter_option_numeric_values(value.get("value")))
+        if "children" in value:
+            out.extend(_iter_option_numeric_values(value.get("children")))
+        return out
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        # 若为二维坐标点 [x, y] 且最后一个元素是数值，优先收录所有有限数值项
+        for item in value:
+            out.extend(_iter_option_numeric_values(item))
+    return out
+
+
+def is_all_zero_option(option: Mapping[str, Any]) -> bool:
+    """判断 ECharts 或 `stat` 规格中所有有限数值数据点是否全部为 0。"""
+    series = option.get("series")
+    nums: list[float] = []
+    if isinstance(series, Sequence) and not isinstance(series, (str, bytes)):
+        for s_item in series:
+            if isinstance(s_item, Mapping):
+                nums.extend(_iter_option_numeric_values(s_item.get("data")))
+    elif "value" in option:
+        nums.extend(_iter_option_numeric_values(option.get("value")))
+        items = option.get("items")
+        if isinstance(items, Sequence) and not isinstance(items, (str, bytes)):
+            for it in items:
+                if isinstance(it, Mapping):
+                    nums.extend(_iter_option_numeric_values(it.get("value")))
+    return bool(nums) and all(abs(v) == 0.0 for v in nums)
+
+
+def compute_chart_fingerprint(option: Mapping[str, Any]) -> str:
+    """计算图表核心数据结构的确定性 SHA-256 指纹，用于幂等去重与重复图表拦截。"""
+    x_axis = option.get("xAxis")
+    x_data = x_axis.get("data") if isinstance(x_axis, Mapping) else None
+    series_raw = option.get("series")
+    series_sig: list[dict[str, Any]] = []
+    if isinstance(series_raw, Sequence) and not isinstance(series_raw, (str, bytes)):
+        for s_item in series_raw:
+            if isinstance(s_item, Mapping):
+                series_sig.append(
+                    {
+                        "name": s_item.get("name"),
+                        "type": s_item.get("type"),
+                        "data": s_item.get("data"),
+                        "yAxisIndex": s_item.get("yAxisIndex"),
+                    }
+                )
+    payload: dict[str, Any] = {
+        "x": x_data,
+        "series": series_sig,
+    }
+    if not series_sig and "value" in option:
+        payload["stat"] = {
+            "metricName": option.get("metricName"),
+            "value": option.get("value"),
+            "items": option.get("items"),
+        }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def get_basic_chart_fix_hint(*, locale: str | None = None) -> str:
@@ -59,9 +192,75 @@ def _parse_number(cell: Any) -> float | int | None:
         return None
 
 
-def _is_id_or_code_header(header: str) -> bool:
+def _is_id_or_code_header(
+    header: str,
+    *,
+    extra_id_tokens: Sequence[str] = (),
+    extra_readable_tokens: Sequence[str] = (),
+    include_policy_tokens: bool = False,
+) -> bool:
     low = header.strip().lower()
-    return any(tok in low for tok in _ID_HEADER_TOKENS)
+    if extra_readable_tokens and any(tok.lower() in low for tok in extra_readable_tokens if tok):
+        return False
+    tokens = _ID_HEADER_TOKENS + (_POLICY_EXTRA_ID_HEADER_TOKENS if include_policy_tokens else ())
+    if any(tok in low for tok in tokens):
+        return True
+    return any(tok.lower() in low for tok in extra_id_tokens if tok)
+
+
+def _is_numeric_time_column(
+    header: str,
+    vals: Sequence[float | int | None],
+    policy: TableChartPolicy,
+) -> bool:
+    if not policy.recognize_numeric_time_axis:
+        return False
+    low = header.strip().lower()
+    tokens = tuple(t.lower() for t in (*_NUMERIC_TIME_HEADER_TOKENS, *policy.extra_numeric_time_headers) if t)
+    if not any(tok in low for tok in tokens):
+        return False
+    non_empty = [v for v in vals if v is not None]
+    if not non_empty:
+        return False
+    if "year" in low or "年" in low:
+        return all(isinstance(v, int) or float(v).is_integer() for v in non_empty) and all(
+            1900 <= int(float(v)) <= 2100 for v in non_empty
+        )
+    return all(isinstance(v, int) or float(v).is_integer() for v in non_empty) and all(
+        1 <= int(float(v)) <= 2100 for v in non_empty
+    )
+
+
+def _is_ratio_metric_col(
+    header: str,
+    raw_cells: Sequence[Any],
+    policy: TableChartPolicy,
+) -> bool:
+    low = header.strip().lower()
+    if low == "功率" or any(non in low for non in _NON_RATIO_TOKENS):
+        return False
+    tokens = (*_RATIO_HEADER_TOKENS, *policy.extra_ratio_header_tokens)
+    if any(tok.lower() in low for tok in tokens if tok):
+        return True
+    non_empty_strs = [str(c).strip() for c in raw_cells if c is not None and str(c).strip()]
+    return bool(non_empty_strs) and all(s.endswith("%") for s in non_empty_strs)
+
+
+def _is_low_quality_x_values(x_data: Sequence[str], policy: TableChartPolicy) -> bool:
+    non_empty = [v.strip() for v in x_data if v is not None and v.strip()]
+    if not non_empty:
+        return True
+    if policy.reject_id_or_hash_axis:
+        bad_vals = sum(
+            1 for v in non_empty if _HEX_OR_UUID_RE.match(v) or _RAW_ALNUM_CODE_RE.match(v)
+        )
+        if bad_vals / len(non_empty) >= 0.5:
+            return True
+    if policy.max_category_dup_ratio is not None and len(non_empty) >= 3:
+        dup_ratio = 1.0 - (len(set(non_empty)) / len(non_empty))
+        if dup_ratio > policy.max_category_dup_ratio:
+            return True
+    return False
 
 
 def sanitize_llm_visual_overrides(option: dict[str, Any]) -> None:
@@ -197,8 +396,9 @@ def build_chart_from_table(
     title: str | None = None,
     limits: EChartsSecurityLimits = DEFAULT_SECURITY_LIMITS,
     locale: str | None = None,
+    policy: TableChartPolicy | None = None,
 ) -> dict[str, Any] | None:
-    """基于通用二维表格构造安全 ECharts 规格载荷；单行数值表自动降级为 ``stat`` 卡片。"""
+    """基于通用二维表格构造安全 ECharts 规格载荷；支持 `TableChartPolicy` 质量门禁与智能双轴。"""
     resolved_default_title = title or t("default.visualization_title", locale=locale)
 
     if chart_spec is not None and isinstance(chart_spec.get("option"), Mapping):
@@ -240,15 +440,36 @@ def build_chart_from_table(
     if not headers or not rows:
         return None
 
+    parsed_cols: list[list[float | int | None]] = []
     numeric_cols: list[int] = []
     label_cols: list[int] = []
+    config_tokens = tuple(tok.lower() for tok in (policy.extra_config_metric_tokens if policy else ()) if tok)
+
     for col_idx, header in enumerate(headers):
+        h_str = str(header)
         vals = [_parse_number(r[col_idx]) if col_idx < len(r) else None for r in rows]
+        parsed_cols.append(vals)
         non_empty = [v for v in vals if v is not None]
-        if non_empty and len(non_empty) / max(1, len(rows)) >= 0.8 and not _is_id_or_code_header(str(header)):
+        is_id_hdr = _is_id_or_code_header(
+            h_str,
+            extra_id_tokens=policy.extra_id_header_tokens if policy else (),
+            extra_readable_tokens=policy.extra_readable_dim_tokens if policy else (),
+            include_policy_tokens=policy is not None,
+        )
+        is_cfg_hdr = bool(config_tokens) and any(tok in h_str.strip().lower() for tok in config_tokens)
+        if policy is not None and _is_numeric_time_column(h_str, vals, policy):
+            label_cols.append(col_idx)
+        elif non_empty and len(non_empty) / max(1, len(rows)) >= 0.8 and not is_id_hdr and not is_cfg_hdr:
             numeric_cols.append(col_idx)
         else:
             label_cols.append(col_idx)
+
+    if policy is not None and policy.prune_all_zero_series:
+        numeric_cols = [
+            idx
+            for idx in numeric_cols
+            if any(v is not None and abs(float(v)) > 0.0 for v in parsed_cols[idx])
+        ]
 
     if not numeric_cols:
         return None
@@ -258,9 +479,9 @@ def build_chart_from_table(
         y_col = numeric_cols[0]
         stat_opt = {
             "metricName": str(headers[y_col]),
-            "value": _parse_number(rows[0][y_col]),
+            "value": parsed_cols[y_col][0],
             "items": [
-                {"label": str(headers[idx]), "value": _parse_number(rows[0][idx])}
+                {"label": str(headers[idx]), "value": parsed_cols[idx][0]}
                 for idx in numeric_cols[:6]
             ],
         }
@@ -272,19 +493,46 @@ def build_chart_from_table(
             "option": safe_stat,
         }
 
-    if not label_cols or len(rows) > 60:
+    max_rows = policy.max_rows if policy is not None else 60
+    max_series = policy.max_series if policy is not None else 5
+    if not label_cols or len(rows) > max_rows:
         return None
 
-    x_col = label_cols[0]
+    x_col: int | None = None
+    if policy is None:
+        x_col = label_cols[0]
+    else:
+        for cand_idx in label_cols:
+            cand_hdr = str(headers[cand_idx])
+            if policy.reject_id_or_hash_axis and _is_id_or_code_header(
+                cand_hdr,
+                extra_id_tokens=policy.extra_id_header_tokens,
+                extra_readable_tokens=policy.extra_readable_dim_tokens,
+                include_policy_tokens=True,
+            ):
+                continue
+            cand_vals = [str(r[cand_idx]) if cand_idx < len(r) else "" for r in rows]
+            if not _is_low_quality_x_values(cand_vals, policy):
+                x_col = cand_idx
+                break
+        if x_col is None:
+            return None
+
     x_data = [str(r[x_col]) if x_col < len(r) else "" for r in rows]
     x_header_low = str(headers[x_col]).lower()
-    inferred_type = "line" if any(k in x_header_low for k in _TIME_HEADER_TOKENS) else "bar"
-    ctype = str((chart_spec or {}).get("chart_type") or inferred_type)
+    time_tokens = _TIME_HEADER_TOKENS + (
+        (*_POLICY_EXTRA_TIME_HEADER_TOKENS, *policy.extra_time_header_tokens) if policy is not None else ()
+    )
+    inferred_type = "line" if any(k.lower() in x_header_low for k in time_tokens if k) else "bar"
+    requested_ctype = (chart_spec or {}).get("chart_type")
+    ctype = str(requested_ctype or inferred_type)
     if ctype not in ("line", "bar", "pie"):
         ctype = inferred_type
 
+    chosen_cols = numeric_cols[:max_series]
+
     if ctype == "pie":
-        y_col = numeric_cols[0]
+        y_col = chosen_cols[0]
         # 仅面向无 LLM 参与的二维表直推：剥离 SQL ROLLUP 常见的明确末/首行汇总脚注
         effective_indices = list(range(len(rows)))
         if len(rows) >= 3:
@@ -296,26 +544,80 @@ def build_chart_from_table(
             if len(filtered) >= 2:
                 effective_indices = filtered
         pie_data = [
-            {"name": x_data[i], "value": max(0, _parse_number(rows[i][y_col]) or 0)}
+            {"name": x_data[i], "value": max(0, parsed_cols[y_col][i] or 0)}
             for i in effective_indices
         ]
         raw_opt: dict[str, Any] = {
             "series": [{"name": str(headers[y_col]), "type": "pie", "data": pie_data}],
         }
     else:
-        raw_opt = {
-            "legend": {"data": [str(headers[i]) for i in numeric_cols[:5]]},
-            "xAxis": {"type": "category", "data": x_data},
-            "yAxis": {"type": "value"},
-            "series": [
-                {
-                    "name": str(headers[col_idx]),
-                    "type": "line" if ctype == "line" else "bar",
-                    "data": [(_parse_number(r[col_idx]) if col_idx < len(r) else None) for r in rows],
+        left_cols: list[int] = list(chosen_cols)
+        right_cols: list[int] = []
+        if policy is not None and requested_ctype is None and len(chosen_cols) >= 2:
+            if policy.dual_y_axis_ratio_split:
+                ratio_flags = {
+                    idx: _is_ratio_metric_col(
+                        str(headers[idx]),
+                        [r[idx] if idx < len(r) else None for r in rows],
+                        policy,
+                    )
+                    for idx in chosen_cols
                 }
-                for col_idx in numeric_cols[:5]
-            ],
-        }
+                r_cols = [idx for idx in chosen_cols if ratio_flags[idx]]
+                v_cols = [idx for idx in chosen_cols if not ratio_flags[idx]]
+                if r_cols and v_cols:
+                    left_cols = v_cols
+                    right_cols = r_cols
+            if not right_cols and policy.dual_y_axis_magnitude_threshold > 0:
+                scales = {
+                    idx: max((abs(float(v)) for v in parsed_cols[idx] if v is not None), default=0.0)
+                    for idx in chosen_cols
+                }
+                pos_scales = [s for s in scales.values() if s > 0.0]
+                if len(pos_scales) >= 2 and max(pos_scales) / min(pos_scales) >= policy.dual_y_axis_magnitude_threshold:
+                    geo_mid = math.sqrt(max(pos_scales) * min(pos_scales))
+                    big_cols = [idx for idx in chosen_cols if scales[idx] >= geo_mid]
+                    small_cols = [idx for idx in chosen_cols if scales[idx] < geo_mid]
+                    if big_cols and small_cols:
+                        left_cols = big_cols
+                        right_cols = small_cols
+
+        if right_cols:
+            ctype = "combo"
+            left_name = " / ".join(str(headers[i]) for i in left_cols[:2])
+            right_name = " / ".join(str(headers[i]) for i in right_cols[:2])
+            right_set = set(right_cols)
+            raw_opt = {
+                "legend": {"data": [str(headers[i]) for i in chosen_cols]},
+                "xAxis": {"type": "category", "data": x_data},
+                "yAxis": [
+                    {"type": "value", "name": left_name},
+                    {"type": "value", "name": right_name},
+                ],
+                "series": [
+                    {
+                        "name": str(headers[col_idx]),
+                        "type": "line" if col_idx in right_set else ("line" if inferred_type == "line" else "bar"),
+                        "yAxisIndex": 1 if col_idx in right_set else 0,
+                        "data": list(parsed_cols[col_idx]),
+                    }
+                    for col_idx in chosen_cols
+                ],
+            }
+        else:
+            raw_opt = {
+                "legend": {"data": [str(headers[i]) for i in chosen_cols]},
+                "xAxis": {"type": "category", "data": x_data},
+                "yAxis": {"type": "value"},
+                "series": [
+                    {
+                        "name": str(headers[col_idx]),
+                        "type": "line" if ctype == "line" else "bar",
+                        "data": list(parsed_cols[col_idx]),
+                    }
+                    for col_idx in chosen_cols
+                ],
+            }
 
     safe_opt = assert_safe_echarts_json(raw_opt, limits=limits, require_series=True, locale=locale)
     spec: dict[str, Any] = {

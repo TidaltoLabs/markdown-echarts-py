@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from .builder import (
+    TableChartPolicy,
     autofix_combo_dual_y_axis,
     build_advanced_chart_from_tool_args,
     build_chart_from_table,
     build_chart_from_tool_args,
+    compute_chart_fingerprint,
     get_advanced_chart_fix_hint,
     get_basic_chart_fix_hint,
+    is_all_zero_option,
     sanitize_llm_visual_overrides,
 )
 from .errors import EChartsFenceError
@@ -46,7 +49,7 @@ from .validator import (
     repair_ai_echarts_yaml,
 )
 
-__version__ = "0.7.0"
+__version__ = "0.7.1"
 
 __all__ = [
     "__version__",
@@ -64,12 +67,14 @@ __all__ = [
     "EChartsFenceError",
     "EChartsSecurityLimits",
     "EChartsToolkit",
+    "TableChartPolicy",
     "ToolSchemaFormat",
     "assert_safe_echarts_json",
     "autofix_combo_dual_y_axis",
     "build_advanced_chart_from_tool_args",
     "build_chart_from_table",
     "build_chart_from_tool_args",
+    "compute_chart_fingerprint",
     "extract_and_validate_echarts_fences",
     "format_echarts_fence_yaml",
     "get_advanced_chart_fix_hint",
@@ -79,6 +84,7 @@ __all__ = [
     "get_default_locale",
     "get_echarts_tool_definitions",
     "get_supported_locales",
+    "is_all_zero_option",
     "normalize_locale",
     "parse_echarts_fence",
     "register_locale",
