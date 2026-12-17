@@ -114,6 +114,30 @@ _UNSAFE_URL_OR_SCRIPT_RE = re.compile(
     r"function\s*\(|=>|<\s*(?:script|iframe|svg|object|embed)\b|\beval\s*\(|new\s+Function\b|\bon[a-z]+\s*=)"
 )
 _FENCE_BLOCK_RE = re.compile(r"(^|\n)(`{3,})echarts[ \t]*\n(.*?)\n\2[ \t]*(?=\n|$)", re.DOTALL)
+_AI_FENCE_WRAPPER_RE = re.compile(
+    r"^\s*`{3,}(?:echarts|yaml|yml|json)?[ \t]*\n(.*?)\n`{3,}\s*$",
+    re.DOTALL | re.IGNORECASE,
+)
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\ufeff]")
+_FULLWIDTH_COLON_KEY_RE = re.compile(r"^([ \t]*)([A-Za-z_][A-Za-z0-9_-]*)[ \t]*：(.*)$")
+
+
+def repair_ai_echarts_yaml(source: str) -> str:
+    """对大模型生成的 ECharts YAML 围栏源码执行无歧义安全预清洗。"""
+    text = _ZERO_WIDTH_RE.sub("", str(source or "").replace("\r\n", "\n").replace("\r", "\n"))
+    fence_match = _AI_FENCE_WRAPPER_RE.match(text.strip())
+    if fence_match:
+        text = fence_match.group(1)
+    repaired_lines: list[str] = []
+    for line in text.split("\n"):
+        expanded = line.replace("\t", "  ")
+        m = _FULLWIDTH_COLON_KEY_RE.match(expanded)
+        if m:
+            rest = m.group(3).lstrip()
+            repaired_lines.append(f"{m.group(1)}{m.group(2)}: {rest}" if rest else f"{m.group(1)}{m.group(2)}:")
+        else:
+            repaired_lines.append(expanded)
+    return "\n".join(repaired_lines).strip()
 
 
 def is_unsafe_chart_text(text: str) -> bool:
@@ -701,6 +725,9 @@ def assert_safe_echarts_json(
 
     if require_series or "series" in normalized:
         series = normalized.get("series")
+        if isinstance(series, dict):
+            series = [series]
+            normalized["series"] = series
         if not isinstance(series, list) or not series:
             raise EChartsFenceError("INVALID_OPTION", t("err.series_must_be_nonempty", locale=locale))
         if len(series) > limits.max_series:
@@ -751,9 +778,11 @@ def parse_echarts_fence(
     limits: EChartsSecurityLimits = DEFAULT_SECURITY_LIMITS,
     allowed_themes: Collection[str] | None = None,
     locale: str | None = None,
+    repair_ai_yaml: bool = True,
 ) -> dict[str, Any]:
     """解析并校验 ECharts v1 YAML 围栏正文。"""
-    if len(source.encode("utf-8")) > max_source_bytes:
+    prepared = repair_ai_echarts_yaml(source) if repair_ai_yaml else source
+    if len(prepared.encode("utf-8")) > max_source_bytes:
         raise EChartsFenceError(
             "SOURCE_TOO_LARGE",
             t("err.source_too_large", locale=locale, max_bytes=max_source_bytes),
@@ -761,7 +790,7 @@ def parse_echarts_fence(
 
     loader_cls = _make_strict_yaml_loader(locale)
     try:
-        parsed = yaml.load(source, Loader=loader_cls)
+        parsed = yaml.load(prepared, Loader=loader_cls)
     except EChartsFenceError:
         raise
     except yaml.YAMLError as exc:
@@ -788,7 +817,7 @@ def parse_echarts_fence(
     theme = parsed.get("theme", "document")
     if theme not in theme_set:
         raise EChartsFenceError(
-            "INVALID_PROTOCOL",
+            "UNKNOWN_THEME",
             t("err.fence_theme", locale=locale, themes=", ".join(sorted(theme_set))),
         )
 

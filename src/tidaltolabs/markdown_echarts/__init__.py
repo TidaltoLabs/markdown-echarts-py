@@ -43,9 +43,10 @@ from .validator import (
     extract_and_validate_echarts_fences,
     format_echarts_fence_yaml,
     parse_echarts_fence,
+    repair_ai_echarts_yaml,
 )
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 __all__ = [
     "__version__",
@@ -81,6 +82,7 @@ __all__ = [
     "normalize_locale",
     "parse_echarts_fence",
     "register_locale",
+    "repair_ai_echarts_yaml",
     "sanitize_llm_visual_overrides",
     "set_default_locale",
 ]

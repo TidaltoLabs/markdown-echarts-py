@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0 - 2026-12-17
+
+- 对齐未知主题错误码为 `UNKNOWN_THEME`，新增 `repair_ai_echarts_yaml` 与单对象 `series` 归一化，并通过 ECharts v1 全部 19 条黄金契约校验。
+- 随 `markdown-kit` 全生态锁步统一升版至 `0.7.0`。
+
 ## 0.6.0 - 2026-12-15
 
 - 随 `markdown-kit` 全生态锁步统一升级版本号至 `0.6.0`（与 `@tidaltolabs/markdown-echarts@0.6.0` 保持跨端协议基线对齐）。
