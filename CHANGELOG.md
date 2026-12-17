@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.3 - 2026-12-18
+
+- `TableChartPolicy` 新增 `dual_y_axis_max_series_per_side` 与 `dual_y_axis_chart_type`，支持双轴系列数量裁剪与图例/轴名严格对齐；
+- `compute_chart_fingerprint` 对 `type == "pie"` 数据执行规范排序后再计算哈希，提升饼图乱序同指纹去重召回率；
+- 随 `markdown-kit` 全生态锁步统一升版至 `0.7.3`。
+
 ## 0.7.2 - 2026-12-17
 
 - 增强 `TableChartPolicy` 自动推图精度：`build_chart_from_table` 对候选 X 轴改用确定性优先级打分（时间列 > `extra_readable_dim_tokens` > 非备注含中文列 > 其他非 ID 文本列），时间维度（含 `extra_numeric_time_headers` 与 `2026年1月` 等中文年月值）自动跳过 `max_category_dup_ratio` 并正确推断为 `line`；

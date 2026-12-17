@@ -768,3 +768,44 @@ def test_table_chart_policy_x_axis_scoring_and_domain_tokens() -> None:
     )
     assert case_insensitive_non_ratio is not None
     assert [s["name"] for s in case_insensitive_non_ratio["option"]["series"] if s.get("yAxisIndex") == 1] == ["达标率"]
+
+
+def test_dual_y_axis_series_cap_chart_type_and_pie_fingerprint() -> None:
+    """验证双轴每侧系列数裁剪（legend/series/yAxis 一致）、dual_y_axis_chart_type 与饼图乱序同指纹。"""
+    headers = ["部门", "产值", "利润", "成本", "增长率", "达标率"]
+    rows = [
+        ["研发", "1000", "300", "700", "15%", "92%"],
+        ["销售", "2000", "600", "1400", "22%", "96%"],
+    ]
+    capped = build_chart_from_table(
+        headers=headers,
+        rows=rows,
+        policy=TableChartPolicy(
+            max_series=5,
+            dual_y_axis_max_series_per_side=1,
+            dual_y_axis_chart_type="bar",
+        ),
+    )
+    assert capped is not None
+    assert capped["chart_type"] == "bar"
+    opt = capped["option"]
+    assert opt["legend"]["data"] == ["产值", "增长率"]
+    assert [s["name"] for s in opt["series"]] == ["产值", "增长率"]
+    assert opt["yAxis"][0]["name"] == "产值"
+    assert opt["yAxis"][1]["name"] == "增长率"
+
+    # 饼图乱序归一化生成一致指纹
+    pie_a = {
+        "series": [{"name": "占比", "type": "pie", "data": [{"name": "甲", "value": 30}, {"name": "乙", "value": 70}]}]
+    }
+    pie_b = {
+        "series": [{"name": "占比", "type": "pie", "data": [{"name": "乙", "value": 70}, {"name": "甲", "value": 30}]}]
+    }
+    pie_c = {
+        "series": [{"name": "占比", "type": "pie", "data": [{"name": "乙", "value": 60}, {"name": "甲", "value": 40}]}]
+    }
+    assert compute_chart_fingerprint(pie_a) == compute_chart_fingerprint(pie_b)
+    assert compute_chart_fingerprint(pie_a) != compute_chart_fingerprint(pie_c)
+    assert compute_chart_fingerprint({"series": [{"type": "pie", "data": [10, 20]}]}) == compute_chart_fingerprint(
+        {"series": [{"type": "pie", "data": [20, 10]}]}
+    )

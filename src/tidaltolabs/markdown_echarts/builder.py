@@ -8,7 +8,7 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from .errors import EChartsFenceError
 from .i18n import t
@@ -122,6 +122,8 @@ class TableChartPolicy:
     extra_config_metric_tokens: tuple[str, ...] = ()
     extra_non_ratio_tokens: tuple[str, ...] = ()
     extra_id_value_patterns: tuple[str, ...] = ()
+    dual_y_axis_max_series_per_side: int | None = None
+    dual_y_axis_chart_type: Literal["combo", "bar"] = "combo"
 
 
 def _iter_option_numeric_values(value: Any) -> list[float]:
@@ -165,6 +167,20 @@ def is_all_zero_option(option: Mapping[str, Any]) -> bool:
     return bool(nums) and all(abs(v) == 0.0 for v in nums)
 
 
+def _canonicalize_pie_data(data: Any) -> Any:
+    """将饼图序列数据按 `(name, value)` 规范排序，确保相同数据不同顺序生成一致指纹。"""
+    if not isinstance(data, Sequence) or isinstance(data, (str, bytes)):
+        return data
+
+    def _sort_key(item: Any) -> tuple[int, str, str, str]:
+        if isinstance(item, Mapping):
+            serialized = json.dumps(item, ensure_ascii=False, sort_keys=True, default=str)
+            return (0, str(item.get("name", "")), str(item.get("value", "")), serialized)
+        return (1, "", "", str(item))
+
+    return sorted(list(data), key=_sort_key)
+
+
 def compute_chart_fingerprint(option: Mapping[str, Any]) -> str:
     """计算图表核心数据结构的确定性 SHA-256 指纹，用于幂等去重与重复图表拦截。"""
     x_axis = option.get("xAxis")
@@ -174,11 +190,13 @@ def compute_chart_fingerprint(option: Mapping[str, Any]) -> str:
     if isinstance(series_raw, Sequence) and not isinstance(series_raw, (str, bytes)):
         for s_item in series_raw:
             if isinstance(s_item, Mapping):
+                s_type = s_item.get("type")
+                s_data = _canonicalize_pie_data(s_item.get("data")) if s_type == "pie" else s_item.get("data")
                 series_sig.append(
                     {
                         "name": s_item.get("name"),
-                        "type": s_item.get("type"),
-                        "data": s_item.get("data"),
+                        "type": s_type,
+                        "data": s_data,
                         "yAxisIndex": s_item.get("yAxisIndex"),
                     }
                 )
@@ -687,12 +705,18 @@ def build_chart_from_table(
                         right_cols = small_cols
 
         if right_cols:
-            ctype = "combo"
+            if policy is not None and policy.dual_y_axis_max_series_per_side is not None:
+                per_side_cap = max(1, int(policy.dual_y_axis_max_series_per_side))
+                left_cols = left_cols[:per_side_cap]
+                right_cols = right_cols[:per_side_cap]
+            left_set = set(left_cols)
+            right_set = set(right_cols)
+            active_cols = [col_idx for col_idx in chosen_cols if col_idx in left_set or col_idx in right_set]
+            ctype = policy.dual_y_axis_chart_type if policy is not None else "combo"
             left_name = " / ".join(str(headers[i]) for i in left_cols[:2])
             right_name = " / ".join(str(headers[i]) for i in right_cols[:2])
-            right_set = set(right_cols)
             raw_opt = {
-                "legend": {"data": [str(headers[i]) for i in chosen_cols]},
+                "legend": {"data": [str(headers[i]) for i in active_cols]},
                 "xAxis": {"type": "category", "data": x_data},
                 "yAxis": [
                     {"type": "value", "name": left_name},
@@ -705,7 +729,7 @@ def build_chart_from_table(
                         "yAxisIndex": 1 if col_idx in right_set else 0,
                         "data": list(parsed_cols[col_idx]),
                     }
-                    for col_idx in chosen_cols
+                    for col_idx in active_cols
                 ],
             }
         else:
