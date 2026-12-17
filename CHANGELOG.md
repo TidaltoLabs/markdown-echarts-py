@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.2 - 2026-12-17
+
+- 增强 `TableChartPolicy` 自动推图精度：`build_chart_from_table` 对候选 X 轴改用确定性优先级打分（时间列 > `extra_readable_dim_tokens` > 非备注含中文列 > 其他非 ID 文本列），时间维度（含 `extra_numeric_time_headers` 与 `2026年1月` 等中文年月值）自动跳过 `max_category_dup_ratio` 并正确推断为 `line`；
+- `_NON_RATIO_TOKENS` 补充 `心率`/`脉率`/`呼吸率`/`代谢率`，`TableChartPolicy` 末尾新增 `extra_non_ratio_tokens` 与 `extra_id_value_patterns`（非法正则安全容错跳过）。
+
 ## 0.7.1 - 2026-12-17
 
 - 新增通用可配置 `TableChartPolicy`（全 0 指标列裁剪、纯数字年份/月份时间轴识别、UUID/哈希/编码 X 轴拦截、明细高重复率门禁、比率与 `>=20×` 跨量级自动双 Y 轴 `combo` 拆分及领域词表扩展参数），`build_chart_from_table(..., policy=...)` 支持一键开启；

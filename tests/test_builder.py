@@ -647,3 +647,124 @@ def test_table_chart_policy_quality_gates_and_dual_axis() -> None:
     fp_stat1 = compute_chart_fingerprint({"metricName": "总量", "value": 10, "items": [{"label": "A", "value": 10}]})
     fp_stat2 = compute_chart_fingerprint({"metricName": "总量", "value": 10, "items": [{"label": "B", "value": 10}]})
     assert fp_stat1 != fp_stat2
+
+
+def test_table_chart_policy_x_axis_scoring_and_domain_tokens() -> None:
+    """验证 X 轴确定性打分选优、时间轴免重复率拦截、非比率频率词与短编码正则扩展。"""
+    policy = TableChartPolicy(
+        extra_readable_dim_tokens=("部门",),
+        extra_non_ratio_tokens=("转化功率",),
+        extra_id_value_patterns=(r"^[A-Z]\d{2}[A-Z]\d$",),
+    )
+
+    # 1. [备注, 统计日期, 人数] 优先选 统计日期 作为时间 X 轴且生成折线图
+    date_over_comment = build_chart_from_table(
+        headers=["备注", "统计日期", "人数"],
+        rows=[
+            ["普通记录", "2026-01-01", "100"],
+            ["复核记录", "2026-01-02", "140"],
+            ["普通记录", "2026-01-03", "180"],
+        ],
+        policy=policy,
+    )
+    assert date_over_comment is not None
+    assert date_over_comment["chart_type"] == "line"
+    assert date_over_comment["option"]["xAxis"]["data"] == ["2026-01-01", "2026-01-02", "2026-01-03"]
+
+    # 2. [备注, 部门名称, 人数] 优先选 部门名称
+    dim_over_comment = build_chart_from_table(
+        headers=["备注", "部门名称", "人数"],
+        rows=[
+            ["备注A", "研发中心", "80"],
+            ["备注B", "运维中心", "65"],
+        ],
+        policy=policy,
+    )
+    assert dim_over_comment is not None
+    assert dim_over_comment["option"]["xAxis"]["data"] == ["研发中心", "运维中心"]
+
+    # 3. [部门, 心率, 检出率] 与自定义 extra_non_ratio_tokens：心率/转化功率留左轴，仅检出率走右轴
+    hr_combo = build_chart_from_table(
+        headers=["部门", "心率", "转化功率", "检出率"],
+        rows=[
+            ["一组", "72", "68", "12.5%"],
+            ["二组", "76", "71", "18.0%"],
+        ],
+        policy=policy,
+    )
+    assert hr_combo is not None
+    assert hr_combo["chart_type"] == "combo"
+    right_names = [s["name"] for s in hr_combo["option"]["series"] if s.get("yAxisIndex") == 1]
+    left_names = [s["name"] for s in hr_combo["option"]["series"] if s.get("yAxisIndex") == 0]
+    assert right_names == ["检出率"]
+    assert left_names == ["心率", "转化功率"]
+
+    # 4. 时间列含重复日期（重复率 > 0.35）仍保留为时间 X 轴，不被 max_category_dup_ratio 误拦
+    dup_time_chart = build_chart_from_table(
+        headers=["统计日期", "工单数"],
+        rows=[
+            ["2026-01-01", "10"],
+            ["2026-01-01", "15"],
+            ["2026-01-01", "20"],
+            ["2026-01-02", "25"],
+        ],
+        policy=policy,
+    )
+    assert dup_time_chart is not None
+    assert dup_time_chart["chart_type"] == "line"
+
+    # 5. 短业务编码（如 A01B2）经 extra_id_value_patterns 拦截
+    short_code_blocked = build_chart_from_table(
+        headers=["分组", "数值"],
+        rows=[
+            ["A01B2", "10"],
+            ["C03D4", "20"],
+        ],
+        policy=policy,
+    )
+    assert short_code_blocked is None
+
+    # 6. 第 2 梯队（非备注含中文文本 > 备注列）、同分稳定取最左侧、中文年月值识别与无效正则容错
+    cjk_over_comment = build_chart_from_table(
+        headers=["备注", "产品名称", "销量"],
+        rows=[["注1", "网关设备", "50"], ["注2", "采集终端", "80"]],
+        policy=TableChartPolicy(),
+    )
+    assert cjk_over_comment is not None
+    assert cjk_over_comment["option"]["xAxis"]["data"] == ["网关设备", "采集终端"]
+
+    tie_stable = build_chart_from_table(
+        headers=["大区", "品类", "数值"],
+        rows=[["华东", "电脑", "10"], ["华南", "手机", "20"]],
+        policy=TableChartPolicy(),
+    )
+    assert tie_stable is not None
+    assert tie_stable["option"]["xAxis"]["data"] == ["华东", "华南"]
+
+    cn_ym = build_chart_from_table(
+        headers=["统计周期", "脉率", "呼吸率", "代谢率", "达标率"],
+        rows=[["2026年1月", "70", "16", "1500", "90%"], ["2026年2月", "72", "17", "1520", "95%"]],
+        policy=TableChartPolicy(
+            extra_numeric_time_headers=("届次",),
+            extra_non_ratio_tokens=("   ", "PowerRate"),
+            extra_id_value_patterns=("", "   ", "[unclosed"),
+        ),
+    )
+    assert cn_ym is not None
+    assert cn_ym["chart_type"] == "combo"
+    assert [s["name"] for s in cn_ym["option"]["series"] if s.get("yAxisIndex") == 1] == ["达标率"]
+
+    numeric_time_line = build_chart_from_table(
+        headers=["届次", "人数"],
+        rows=[["2022", "10"], ["2023", "20"]],
+        policy=TableChartPolicy(extra_numeric_time_headers=("届次",)),
+    )
+    assert numeric_time_line is not None and numeric_time_line["chart_type"] == "line"
+
+    case_insensitive_non_ratio = build_chart_from_table(
+        headers=["部门", "Avg_PowerRate", "达标率"],
+        rows=[["研发", "80", "90%"], ["运维", "85", "92%"]],
+        policy=TableChartPolicy(extra_non_ratio_tokens=("powerrate",)),
+    )
+    assert case_insensitive_non_ratio is not None
+    assert [s["name"] for s in case_insensitive_non_ratio["option"]["series"] if s.get("yAxisIndex") == 1] == ["达标率"]

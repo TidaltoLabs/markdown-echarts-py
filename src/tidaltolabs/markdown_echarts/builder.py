@@ -59,7 +59,39 @@ _RATIO_HEADER_TOKENS = (
     "percent",
     "share",
 )
-_NON_RATIO_TOKENS = ("倍率", "频率", "汇率", "电功率", "有功功率", "无功功率", "输入功率", "输出功率", "速率")
+_NON_RATIO_TOKENS = (
+    "倍率",
+    "频率",
+    "汇率",
+    "心率",
+    "脉率",
+    "呼吸率",
+    "代谢率",
+    "电功率",
+    "有功功率",
+    "无功功率",
+    "输入功率",
+    "输出功率",
+    "速率",
+)
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+_DATE_VALUE_RE = re.compile(
+    r"^(?:\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?(?:[T\s]\d{2}:\d{2}(?::\d{2})?)?|\d{4}年(?:\d{1,2}月(?:\d{1,2}日?)?)?|\d{4}Q[1-4])$"
+)
+_COMMENT_HEADER_TOKENS = (
+    "备注",
+    "说明",
+    "描述",
+    "注释",
+    "note",
+    "notes",
+    "remark",
+    "remarks",
+    "comment",
+    "comments",
+    "memo",
+    "description",
+)
 _HEX_OR_UUID_RE = re.compile(
     r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})$",
     re.IGNORECASE,
@@ -88,6 +120,8 @@ class TableChartPolicy:
     extra_readable_dim_tokens: tuple[str, ...] = ()
     extra_ratio_header_tokens: tuple[str, ...] = ()
     extra_config_metric_tokens: tuple[str, ...] = ()
+    extra_non_ratio_tokens: tuple[str, ...] = ()
+    extra_id_value_patterns: tuple[str, ...] = ()
 
 
 def _iter_option_numeric_values(value: Any) -> list[float]:
@@ -237,30 +271,94 @@ def _is_ratio_metric_col(
     policy: TableChartPolicy,
 ) -> bool:
     low = header.strip().lower()
-    if low == "功率" or any(non in low for non in _NON_RATIO_TOKENS):
+    non_ratio_tokens = (*_NON_RATIO_TOKENS, *policy.extra_non_ratio_tokens)
+    if low == "功率" or any(non.strip().lower() in low for non in non_ratio_tokens if non and non.strip()):
         return False
     tokens = (*_RATIO_HEADER_TOKENS, *policy.extra_ratio_header_tokens)
-    if any(tok.lower() in low for tok in tokens if tok):
+    if any(tok.strip().lower() in low for tok in tokens if tok and tok.strip()):
         return True
     non_empty_strs = [str(c).strip() for c in raw_cells if c is not None and str(c).strip()]
     return bool(non_empty_strs) and all(s.endswith("%") for s in non_empty_strs)
 
 
-def _is_low_quality_x_values(x_data: Sequence[str], policy: TableChartPolicy) -> bool:
+def _compile_extra_id_patterns(patterns: Sequence[str]) -> list[re.Pattern[str]]:
+    """安全编译自定义短编码拦截正则（忽略空白与非法正则，避免自动推图崩溃）。"""
+    compiled: list[re.Pattern[str]] = []
+    for pat in patterns:
+        if not pat or not pat.strip():
+            continue
+        try:
+            compiled.append(re.compile(pat))
+        except re.error:
+            continue
+    return compiled
+
+
+def _is_time_column(
+    header: str,
+    raw_vals: Sequence[str],
+    policy: TableChartPolicy | None,
+) -> bool:
+    """判断列是否为时间维度（表头命中时间词或非空值 80%+ 符合常见日期/年月格式）。"""
+    low = header.strip().lower()
+    time_tokens = _TIME_HEADER_TOKENS + (
+        (*_POLICY_EXTRA_TIME_HEADER_TOKENS, *policy.extra_time_header_tokens) if policy is not None else ()
+    )
+    if any(tok.strip().lower() in low for tok in time_tokens if tok and tok.strip()):
+        return True
+    non_empty = [v.strip() for v in raw_vals if v is not None and v.strip()]
+    if not non_empty:
+        return False
+    date_hits = sum(1 for v in non_empty if _DATE_VALUE_RE.match(v))
+    return date_hits / len(non_empty) >= 0.8
+
+
+def _is_low_quality_x_values(
+    x_data: Sequence[str],
+    policy: TableChartPolicy,
+    *,
+    is_time_col: bool = False,
+) -> bool:
     non_empty = [v.strip() for v in x_data if v is not None and v.strip()]
     if not non_empty:
         return True
     if policy.reject_id_or_hash_axis:
+        extra_patterns = _compile_extra_id_patterns(policy.extra_id_value_patterns)
         bad_vals = sum(
-            1 for v in non_empty if _HEX_OR_UUID_RE.match(v) or _RAW_ALNUM_CODE_RE.match(v)
+            1
+            for v in non_empty
+            if _HEX_OR_UUID_RE.match(v)
+            or _RAW_ALNUM_CODE_RE.match(v)
+            or any(p.match(v) for p in extra_patterns)
         )
         if bad_vals / len(non_empty) >= 0.5:
             return True
-    if policy.max_category_dup_ratio is not None and len(non_empty) >= 3:
+    if not is_time_col and policy.max_category_dup_ratio is not None and len(non_empty) >= 3:
         dup_ratio = 1.0 - (len(set(non_empty)) / len(non_empty))
         if dup_ratio > policy.max_category_dup_ratio:
             return True
     return False
+
+
+def _score_x_candidate(
+    header: str,
+    raw_vals: Sequence[str],
+    parsed_vals: Sequence[float | int | None],
+    policy: TableChartPolicy,
+) -> int:
+    """为候选 X 轴列打分：时间列 (4) > 显式可读维度 (3) > 非备注含中文文本 (2) > 其他非 ID 文本 (1)。"""
+    if _is_time_column(header, raw_vals, policy) or _is_numeric_time_column(header, parsed_vals, policy):
+        return 4
+    low = header.strip().lower()
+    if policy.extra_readable_dim_tokens and any(
+        tok.strip().lower() in low for tok in policy.extra_readable_dim_tokens if tok and tok.strip()
+    ):
+        return 3
+    non_empty = [v.strip() for v in raw_vals if v is not None and v.strip()]
+    is_comment = any(tok.lower() in low for tok in _COMMENT_HEADER_TOKENS)
+    if not is_comment and any(_CJK_CHAR_RE.search(v) for v in non_empty):
+        return 2
+    return 1
 
 
 def sanitize_llm_visual_overrides(option: dict[str, Any]) -> None:
@@ -502,6 +600,7 @@ def build_chart_from_table(
     if policy is None:
         x_col = label_cols[0]
     else:
+        best_score = -1
         for cand_idx in label_cols:
             cand_hdr = str(headers[cand_idx])
             if policy.reject_id_or_hash_axis and _is_id_or_code_header(
@@ -512,18 +611,23 @@ def build_chart_from_table(
             ):
                 continue
             cand_vals = [str(r[cand_idx]) if cand_idx < len(r) else "" for r in rows]
-            if not _is_low_quality_x_values(cand_vals, policy):
+            is_time_cand = _is_time_column(cand_hdr, cand_vals, policy) or _is_numeric_time_column(
+                cand_hdr, parsed_cols[cand_idx], policy
+            )
+            if _is_low_quality_x_values(cand_vals, policy, is_time_col=is_time_cand):
+                continue
+            cand_score = _score_x_candidate(cand_hdr, cand_vals, parsed_cols[cand_idx], policy)
+            if cand_score > best_score:
+                best_score = cand_score
                 x_col = cand_idx
-                break
         if x_col is None:
             return None
 
     x_data = [str(r[x_col]) if x_col < len(r) else "" for r in rows]
-    x_header_low = str(headers[x_col]).lower()
-    time_tokens = _TIME_HEADER_TOKENS + (
-        (*_POLICY_EXTRA_TIME_HEADER_TOKENS, *policy.extra_time_header_tokens) if policy is not None else ()
+    is_x_time = _is_time_column(str(headers[x_col]), x_data, policy) or (
+        policy is not None and _is_numeric_time_column(str(headers[x_col]), parsed_cols[x_col], policy)
     )
-    inferred_type = "line" if any(k.lower() in x_header_low for k in time_tokens if k) else "bar"
+    inferred_type = "line" if is_x_time else "bar"
     requested_ctype = (chart_spec or {}).get("chart_type")
     ctype = str(requested_ctype or inferred_type)
     if ctype not in ("line", "bar", "pie"):
