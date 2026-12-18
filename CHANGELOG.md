@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.4 - 2026-12-18
+
+- 在 `TableChartPolicy` 文档注释中明确说明 `max_series` 会在双轴拆分之前先生效截断候选数值列（多指标双轴场景可按需调大 `max_series`）；
+- 随 `markdown-kit` 全生态锁步统一升版至 `0.7.4`。
+
 ## 0.7.3 - 2026-12-18
 
 - `TableChartPolicy` 新增 `dual_y_axis_max_series_per_side` 与 `dual_y_axis_chart_type`，支持双轴系列数量裁剪与图例/轴名严格对齐；

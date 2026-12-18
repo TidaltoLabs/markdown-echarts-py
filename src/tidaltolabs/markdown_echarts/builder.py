@@ -104,7 +104,12 @@ _TABLE_FOOTER_TOTAL_TOKENS = frozenset({"合计", "总计", "小计", "汇总", 
 
 @dataclass(frozen=True)
 class TableChartPolicy:
-    """二维表自动推图的质量门禁与智能双轴策略（零特定业务领域硬编码）。"""
+    """二维表自动推图的质量门禁与智能双轴策略（零特定业务领域硬编码）。
+
+    说明：`max_series` 会在双轴拆分之前先生效截断候选数值列（例如当表格包含超过 5 个数值列
+    且希望左右轴各自保留 Top-2 指标时，请按需调大 `max_series`，再配合
+    `dual_y_axis_max_series_per_side=2` 做每侧裁剪）。
+    """
 
     prune_all_zero_series: bool = True
     recognize_numeric_time_axis: bool = True
