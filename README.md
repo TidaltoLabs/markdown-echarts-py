@@ -4,7 +4,7 @@
 
 简体中文 | [English](README.en.md)
 
-面向 Python AI Agent 与 Markdown 渲染流水线的安全 ECharts YAML 围栏校验、语义化构建与多语言（`zh` / `en`）工具包（PEP 420 原生命名空间包 `tidaltolabs.markdown_echarts`，当前版本 `0.2.0`），与前端 `@tidaltolabs/markdown-echarts` 保持 `version: 1` 围栏协议与安全白名单严格同源。
+面向 Python AI Agent 与 Markdown 渲染流水线的安全 ECharts YAML 围栏校验、语义化构建与多语言（`zh` / `en`）工具包（PEP 420 原生命名空间包 `tidaltolabs.markdown_echarts`，当前锁步版本 `0.8.1`），与前端 `@tidaltolabs/markdown-echarts@0.8.1` 保持 `version: 1` 围栏协议与安全白名单严格同源。
 
 ## 核心能力
 

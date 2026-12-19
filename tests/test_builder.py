@@ -809,3 +809,19 @@ def test_dual_y_axis_series_cap_chart_type_and_pie_fingerprint() -> None:
     assert compute_chart_fingerprint({"series": [{"type": "pie", "data": [10, 20]}]}) == compute_chart_fingerprint(
         {"series": [{"type": "pie", "data": [20, 10]}]}
     )
+
+
+def test_is_all_zero_option_scans_graph_nodes_alias() -> None:
+    """校验 is_all_zero_option 支持扫描 graph/sankey 系列的 nodes 别名键。"""
+    from tidaltolabs.markdown_echarts import is_all_zero_option
+
+    assert is_all_zero_option({"series": [{"type": "graph", "nodes": [{"name": "A", "value": 0}]}]}) is True
+    assert is_all_zero_option({"series": [{"type": "graph", "nodes": [{"name": "A", "value": 12}]}]}) is False
+    assert (
+        is_all_zero_option(
+            {"series": [{"type": "sankey", "nodes": []}]},
+            treat_empty_as_zero=True,
+        )
+        is True
+    )
+    assert is_all_zero_option({"series": [{"type": "sankey", "nodes": []}]}) is False

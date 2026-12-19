@@ -1,6 +1,6 @@
 # markdown-echarts-py 完整 API 与白名单参考
 
-本文档列出 `tidaltolabs-markdown-echarts==0.2.0` 的全部安全白名单、限制常量、`EChartsToolkit` 类及独立构造/校验函数。
+本文档列出 `tidaltolabs-markdown-echarts==0.8.1` 的全部安全白名单、限制常量、`EChartsToolkit` 类及独立构造/校验函数（含 `TableChartPolicy` 与支持 `graph` `nodes`/`links`/`edges` 别名键的 `is_all_zero_option`）。
 
 ---
 

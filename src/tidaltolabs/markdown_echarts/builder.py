@@ -262,11 +262,11 @@ def is_all_zero_option(
             if "data" in s_item and s_item.get("data") is not None:
                 has_data_container = True
                 nums.extend(_iter_option_numeric_values(s_item.get("data")))
-            for link_key in ("links", "edges"):
-                raw_links = s_item.get(link_key)
-                if isinstance(raw_links, Sequence) and not isinstance(raw_links, (str, bytes)):
+            for alias_key in ("nodes", "links", "edges"):
+                raw_items = s_item.get(alias_key)
+                if isinstance(raw_items, Sequence) and not isinstance(raw_items, (str, bytes)):
                     has_data_container = True
-                    nums.extend(_iter_option_numeric_values(raw_links))
+                    nums.extend(_iter_option_numeric_values(raw_items))
 
     if inner.get("dataset") is not None:
         has_series_or_dataset = True

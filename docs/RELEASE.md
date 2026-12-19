@@ -25,8 +25,8 @@
 ```bash
 git checkout main
 git pull --ff-only origin main
-git tag -a v0.1.0 -m "chore: release v0.1.0"
-git push origin v0.1.0
+git tag -a v0.8.1 -m "chore: release v0.8.1"
+git push origin v0.8.1
 ```
 
 3. 如需先在 TestPyPI 演练，可在 GitHub Actions 页面手动运行 `Release` 工作流并选择 `publish_target=testpypi`。
