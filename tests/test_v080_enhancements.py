@@ -99,3 +99,44 @@ def test_yyyymm_regression_strip_and_numeric_time_header_preserved() -> None:
     # 无 policy 时保持旧行为：不把 6 位纯数字列当作 YYYYMM 时间轴强行识别或改写
     no_policy_res = build_chart_from_table(["编号", "销量"], [["202601", 10], ["202602", 20]])
     assert no_policy_res is None
+
+
+def test_is_all_zero_option_v081_mixed_year_headers_and_empty_guards() -> None:
+    # 混合年份表头（文本标签 + 4 位整数年份）全零应识别为 True，非零应为 False
+    assert is_all_zero_option({"dataset": {"source": [["分类", 2025, 2026], ["一厂", 0, 0], ["二厂", 0, 0]]}}) is True
+    assert is_all_zero_option({"dataset": {"source": [["分类", 2025, 2026], ["一厂", 0, 3]]}}) is False
+
+    # 显式 sourceHeader 控制（True / False / 整数 2）
+    assert is_all_zero_option({"dataset": {"sourceHeader": True, "source": [["a", 1], ["b", 0]]}}) is True
+    assert is_all_zero_option({"dataset": {"sourceHeader": False, "source": [["a", 2025], ["b", 0]]}}) is False
+    assert is_all_zero_option({"dataset": {"sourceHeader": 2, "source": [["h1", 1], ["h2", 2], ["b", 0]]}}) is True
+
+    # 防误杀：首行含非年份真实度量值（非表头），不得跳过首行错判全零
+    assert is_all_zero_option({"dataset": {"source": [["一厂", 5, 0], ["二厂", 0, 0]]}}) is False
+
+    # 单对象 series 与显式 dimensions
+    assert is_all_zero_option({"series": {"type": "bar", "data": [0, 0]}}) is True
+    assert is_all_zero_option({"series": {"type": "bar", "data": [0, 2]}}) is False
+    assert (
+        is_all_zero_option({"dataset": {"dimensions": ["name", "val"], "source": [["一厂", 2025], ["二厂", 0]]}})
+        is False
+    )
+
+    # 无任何数据容器的空对象/仅标题对象/data=None 即使 treat_empty_as_zero=True 也不应误判
+    assert is_all_zero_option({}, treat_empty_as_zero=True) is False
+    assert is_all_zero_option({"title": {"text": "无数据配置"}}, treat_empty_as_zero=True) is False
+    assert is_all_zero_option({"series": [{"type": "bar", "data": None}]}, treat_empty_as_zero=True) is False
+    assert is_all_zero_option({"dataset": {}}, treat_empty_as_zero=True) is False
+    assert is_all_zero_option({"series": []}, treat_empty_as_zero=True) is False
+    # 防误杀：非递增年份或单数字不应视为表头；首格 None + 递增年份应视为表头
+    assert is_all_zero_option({"dataset": {"source": [["北京仓", 2000, 1950], ["上海仓", 0, 0]]}}) is False
+    assert is_all_zero_option({"dataset": {"source": [["产品", 2025], ["A", 0]]}}) is False
+    assert is_all_zero_option({"dataset": {"source": [[None, 2025, 2026], ["一厂", 0, 0]]}}) is True
+    assert is_all_zero_option({"dataset": {"sourceHeader": -1, "source": [["a", 2025], ["b", 0]]}}) is False
+    # 单对象 series 与数组 series 指纹一致
+    assert compute_chart_fingerprint({"series": {"type": "bar", "data": [1, 2]}}) == compute_chart_fingerprint(
+        {"series": [{"type": "bar", "data": [1, 2]}]}
+    )
+    # 存在显式空数据容器时仍按 treat_empty_as_zero 返回
+    assert is_all_zero_option({"dataset": {"source": [["分类", "销量"]]}}, treat_empty_as_zero=True) is True
+    assert is_all_zero_option({"items": []}, treat_empty_as_zero=True) is True

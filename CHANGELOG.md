@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.1] - 2026-12-19
+
+- 修复 `is_all_zero_option` / `_extract_dataset_numeric_values` 二维 `dataset.source` 表头跳过逻辑：支持 `sourceHeader`（bool/int/负数）、`dimensions` 优先级与严格递增混合年份表头（防误杀真实数据行）。
+- `is_all_zero_option` 兼容单对象 `series`，并收紧 `has_data_container` 避免空对象/仅标题配置/`data: None` 被 `treat_empty_as_zero=True` 误判；`compute_chart_fingerprint` 同步兼容单对象 `series`。
+- 全 14 仓锁步对齐 `v0.8.1`。
+
 ## 0.7.4 - 2026-12-18
 
 - 在 `TableChartPolicy` 文档注释中明确说明 `max_series` 会在双轴拆分之前先生效截断候选数值列（多指标双轴场景可按需调大 `max_series`）；

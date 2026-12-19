@@ -135,9 +135,44 @@ class TableChartPolicy:
 _YYYYMM_RE = re.compile(r"^(19|20)\d{2}(0[1-9]|1[0-2])$")
 
 
-def _extract_dataset_numeric_values(dataset: Any) -> list[float]:
-    """从 ECharts `dataset`（单对象或对象数组）的四种 `source` 形态提取有限数值列表。"""
+def _is_year_like_int(cell: Any) -> bool:
+    """判断单元格是否为 4 位年份整数（排除 bool，用于识别混合年份列头）。"""
+    return isinstance(cell, int) and not isinstance(cell, bool) and 1900 <= cell <= 2100
+
+
+def _resolve_dataset_header_skip(ds: Mapping[str, Any], source: Sequence[Any]) -> int:
+    """确定二维 `dataset.source` 需跳过的表头行数（兼容 `sourceHeader` 与混合年份表头）。"""
+    raw_header = ds.get("sourceHeader")
+    if isinstance(raw_header, bool):
+        return 1 if raw_header else 0
+    if isinstance(raw_header, int):
+        return max(0, raw_header)
+    if ds.get("dimensions"):
+        return 0
+    if not source:
+        return 0
+    first = source[0]
+    if not isinstance(first, Sequence) or isinstance(first, (str, bytes)) or not first:
+        return 0
+    if all(isinstance(c, str) for c in first):
+        return 1
+    # 兼容 `["分类", 2025, 2026]` 或 `[None, 2025, 2026]` 这类混合年份表头：
+    # 要求至少 2 个非空年份且严格递增，严禁将 `["北京仓", 2000, 1950]` 或 `["一厂", 5, 0]` 误判为表头。
+    if len(source) > 1 and isinstance(first[0], (str, type(None))):
+        tail = list(first[1:])
+        if (
+            len(tail) >= 2
+            and all(_is_year_like_int(c) for c in tail)
+            and all(int(tail[i]) < int(tail[i + 1]) for i in range(len(tail) - 1))
+        ):
+            return 1
+    return 0
+
+
+def _extract_dataset_numeric_values(dataset: Any) -> tuple[list[float], bool]:
+    """从 ECharts `dataset`（单对象或对象数组）的四种 `source` 形态提取有限数值列表及是否存在数据容器。"""
     out: list[float] = []
+    has_source = False
     datasets = dataset if isinstance(dataset, Sequence) and not isinstance(dataset, (str, bytes)) else [dataset]
     for ds in datasets:
         if not isinstance(ds, Mapping):
@@ -146,25 +181,30 @@ def _extract_dataset_numeric_values(dataset: Any) -> list[float]:
         if source is None:
             continue
         if isinstance(source, Mapping):
+            has_source = True
             # 列式对象：{ product: [...], sales: [...] }
             for col_vals in source.values():
                 if isinstance(col_vals, Sequence) and not isinstance(col_vals, (str, bytes)):
                     for cell in col_vals:
                         out.extend(_iter_option_numeric_values(cell))
         elif isinstance(source, Sequence) and not isinstance(source, (str, bytes)):
+            has_source = True
+            is_matrix = bool(source) and all(
+                isinstance(r, Sequence) and not isinstance(r, (str, bytes)) for r in source
+            )
+            skip_rows = _resolve_dataset_header_skip(ds, source) if is_matrix else 0
             for idx, row in enumerate(source):
                 if isinstance(row, Mapping):
                     for val in row.values():
                         out.extend(_iter_option_numeric_values(val))
                 elif isinstance(row, Sequence) and not isinstance(row, (str, bytes)):
-                    # 二维表首行常为表头字符串，其余单元格逐项提取数值
-                    if idx == 0 and all(isinstance(c, str) for c in row):
+                    if idx < skip_rows:
                         continue
                     for cell in row:
                         out.extend(_iter_option_numeric_values(cell))
                 else:
                     out.extend(_iter_option_numeric_values(row))
-    return out
+    return out, has_source
 
 
 def _iter_option_numeric_values(value: Any) -> list[float]:
@@ -196,41 +236,58 @@ def is_all_zero_option(
 ) -> bool:
     """判断 ECharts 或 `stat` 规格中所有有限数值数据点是否全部为 0。
 
-    支持外层 `{"option": ...}` 包装解包，覆盖 `series[].data`、`sankey`/`graph` 的 `links`/`edges`
-    以及 `dataset.source` 四种形态（对象数组/二维表/列式对象/一维序列）。
-    当未提取到任何有限数值时返回 `bool(treat_empty_as_zero)`（默认 `False` 兼容旧调用方）。
+    支持外层 `{"option": ...}` 包装解包，覆盖 `series[].data`（兼容单对象 `series`）、
+    `sankey`/`graph` 的 `links`/`edges` 以及 `dataset.source` 四种形态（含 `sourceHeader`
+    与混合年份表头）。当存在显式数据容器但未提取到任何有限数值时返回
+    `bool(treat_empty_as_zero)`；对于不含任何数据容器的空对象/仅标题配置始终返回 `False`。
     """
     raw_inner = option.get("option")
     inner: Mapping[str, Any] = raw_inner if isinstance(raw_inner, Mapping) else option
     series = inner.get("series")
     nums: list[float] = []
     has_series_or_dataset = False
+    has_data_container = False
 
-    if isinstance(series, Sequence) and not isinstance(series, (str, bytes)):
+    series_items: Sequence[Any] | None = None
+    if isinstance(series, Mapping):
+        series_items = [series]
+    elif isinstance(series, Sequence) and not isinstance(series, (str, bytes)):
+        series_items = series
+
+    if series_items is not None:
         has_series_or_dataset = True
-        for s_item in series:
+        for s_item in series_items:
             if not isinstance(s_item, Mapping):
                 continue
-            nums.extend(_iter_option_numeric_values(s_item.get("data")))
+            if "data" in s_item and s_item.get("data") is not None:
+                has_data_container = True
+                nums.extend(_iter_option_numeric_values(s_item.get("data")))
             for link_key in ("links", "edges"):
                 raw_links = s_item.get(link_key)
                 if isinstance(raw_links, Sequence) and not isinstance(raw_links, (str, bytes)):
+                    has_data_container = True
                     nums.extend(_iter_option_numeric_values(raw_links))
 
     if inner.get("dataset") is not None:
         has_series_or_dataset = True
-        nums.extend(_extract_dataset_numeric_values(inner.get("dataset")))
+        ds_nums, ds_has_source = _extract_dataset_numeric_values(inner.get("dataset"))
+        if ds_has_source:
+            has_data_container = True
+        nums.extend(ds_nums)
 
-    if not has_series_or_dataset and "value" in inner:
-        nums.extend(_iter_option_numeric_values(inner.get("value")))
+    if not has_series_or_dataset and ("value" in inner or "items" in inner):
+        if "value" in inner:
+            has_data_container = True
+            nums.extend(_iter_option_numeric_values(inner.get("value")))
         items = inner.get("items")
         if isinstance(items, Sequence) and not isinstance(items, (str, bytes)):
+            has_data_container = True
             for it in items:
                 if isinstance(it, Mapping):
                     nums.extend(_iter_option_numeric_values(it.get("value")))
 
     if not nums:
-        return bool(treat_empty_as_zero)
+        return bool(treat_empty_as_zero) and has_data_container
     return all(abs(v) == 0.0 for v in nums)
 
 
@@ -280,31 +337,36 @@ def compute_chart_fingerprint(option: Mapping[str, Any]) -> str:
         x_data = None
     series_raw = inner.get("series")
     series_sig: list[dict[str, Any]] = []
-    if isinstance(series_raw, Sequence) and not isinstance(series_raw, (str, bytes)):
-        for s_item in series_raw:
-            if not isinstance(s_item, Mapping):
-                continue
-            s_type = s_item.get("type")
-            if s_type == "pie":
-                s_data = _canonicalize_pie_data(s_item.get("data"))
-            elif s_type in ("sankey", "graph"):
-                s_data = _canonicalize_graph_items(s_item.get("data"))
-            else:
-                s_data = s_item.get("data")
-            entry: dict[str, Any] = {
-                "name": s_item.get("name"),
-                "type": s_type,
-                "data": s_data,
-                "yAxisIndex": s_item.get("yAxisIndex"),
-            }
-            if s_type in ("sankey", "graph"):
-                if s_item.get("nodes") is not None:
-                    entry["nodes"] = _canonicalize_graph_items(s_item.get("nodes"))
-                if s_item.get("links") is not None:
-                    entry["links"] = _canonicalize_graph_items(s_item.get("links"))
-                if s_item.get("edges") is not None:
-                    entry["edges"] = _canonicalize_graph_items(s_item.get("edges"))
-            series_sig.append(entry)
+    if isinstance(series_raw, Mapping):
+        series_list: Sequence[Any] = [series_raw]
+    elif isinstance(series_raw, Sequence) and not isinstance(series_raw, (str, bytes)):
+        series_list = series_raw
+    else:
+        series_list = ()
+    for s_item in series_list:
+        if not isinstance(s_item, Mapping):
+            continue
+        s_type = s_item.get("type")
+        if s_type == "pie":
+            s_data = _canonicalize_pie_data(s_item.get("data"))
+        elif s_type in ("sankey", "graph"):
+            s_data = _canonicalize_graph_items(s_item.get("data"))
+        else:
+            s_data = s_item.get("data")
+        entry: dict[str, Any] = {
+            "name": s_item.get("name"),
+            "type": s_type,
+            "data": s_data,
+            "yAxisIndex": s_item.get("yAxisIndex"),
+        }
+        if s_type in ("sankey", "graph"):
+            if s_item.get("nodes") is not None:
+                entry["nodes"] = _canonicalize_graph_items(s_item.get("nodes"))
+            if s_item.get("links") is not None:
+                entry["links"] = _canonicalize_graph_items(s_item.get("links"))
+            if s_item.get("edges") is not None:
+                entry["edges"] = _canonicalize_graph_items(s_item.get("edges"))
+        series_sig.append(entry)
     payload: dict[str, Any] = {
         "x": x_data,
         "series": series_sig,
