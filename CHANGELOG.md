@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.8.2] - 2026-12-19
+
+### 变更
+- 随 `markdown-kit v0.8.2` 全 14 仓严格锁步发布（含 `main` 上已合入的 `graph` `nodes` 别名键支持与 PEP 639 元数据清理）。
+
 ## [0.8.1] - 2026-12-19
 
 - 修复 `is_all_zero_option` / `_extract_dataset_numeric_values` 二维 `dataset.source` 表头跳过逻辑：支持 `sourceHeader`（bool/int/负数）、`dimensions` 优先级与严格递增混合年份表头（防误杀真实数据行）。
