@@ -44,3 +44,10 @@
 - 提供基础语义图表（`line`/`bar`/`pie`/`stat`）、10 类高级图表构建、二维表自动推图与双轴/暗色主题视觉自修复。
 - 新增 `EChartsToolkit` 初始化语言选择、`zh`/`en` 双语 i18n 词条、自定义语言注册及 `json_schema`/`openai`/`anthropic`/`mcp` Tool Schema 导出。
 - 接入 GitHub Actions CI 与基于 PyPI OIDC Trusted Publishers 的自动发版工作流。
+
+## [0.8.0] - 2026-12-19
+
+### 新增与修复
+- `TableChartPolicy` 新增 `normalize_yyyymm_time_axis: bool = True`；仅在显式传入 `policy` 且开启时将 6 位 `YYYYMM` 归一化为 `YYYY-MM`（先 `strip()` 防错位，且列分类按值判断不误吞「年度销售额」「处理时间(秒)」等数值指标列）。
+- `is_all_zero_option` 支持 `treat_empty_as_zero: bool = False`、`{"option": ...}` 解包、4 种 `dataset.source` 形态与 `sankey`/`graph` 的 `links`/`edges`。
+- `compute_chart_fingerprint` 增强多 `xAxis`、`dataset` 与规范排序的 `sankey`/`graph`；`EChartsToolkit.build_chart_from_table` 透传 `policy`。

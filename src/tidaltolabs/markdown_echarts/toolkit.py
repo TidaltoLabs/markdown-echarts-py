@@ -6,6 +6,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from .builder import (
+    TableChartPolicy,
     build_advanced_chart_from_tool_args,
     build_chart_from_table,
     build_chart_from_tool_args,
@@ -98,8 +99,9 @@ class EChartsToolkit:
         *,
         chart_spec: Mapping[str, Any] | None = None,
         title: str | None = None,
+        policy: TableChartPolicy | None = None,
     ) -> dict[str, Any] | None:
-        """基于通用二维表格数据自动推断并构造安全图表载荷。"""
+        """基于通用二维表格数据自动推断并构造安全图表载荷（支持透传 `TableChartPolicy`）。"""
         return build_chart_from_table(
             headers,
             rows,
@@ -107,6 +109,7 @@ class EChartsToolkit:
             title=title,
             limits=self.limits,
             locale=self.locale,
+            policy=policy,
         )
 
     def get_basic_fix_hint(self) -> str:

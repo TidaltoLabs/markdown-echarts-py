@@ -129,10 +129,46 @@ class TableChartPolicy:
     extra_id_value_patterns: tuple[str, ...] = ()
     dual_y_axis_max_series_per_side: int | None = None
     dual_y_axis_chart_type: Literal["combo", "bar"] = "combo"
+    normalize_yyyymm_time_axis: bool = True
+
+
+_YYYYMM_RE = re.compile(r"^(19|20)\d{2}(0[1-9]|1[0-2])$")
+
+
+def _extract_dataset_numeric_values(dataset: Any) -> list[float]:
+    """从 ECharts `dataset`（单对象或对象数组）的四种 `source` 形态提取有限数值列表。"""
+    out: list[float] = []
+    datasets = dataset if isinstance(dataset, Sequence) and not isinstance(dataset, (str, bytes)) else [dataset]
+    for ds in datasets:
+        if not isinstance(ds, Mapping):
+            continue
+        source = ds.get("source")
+        if source is None:
+            continue
+        if isinstance(source, Mapping):
+            # 列式对象：{ product: [...], sales: [...] }
+            for col_vals in source.values():
+                if isinstance(col_vals, Sequence) and not isinstance(col_vals, (str, bytes)):
+                    for cell in col_vals:
+                        out.extend(_iter_option_numeric_values(cell))
+        elif isinstance(source, Sequence) and not isinstance(source, (str, bytes)):
+            for idx, row in enumerate(source):
+                if isinstance(row, Mapping):
+                    for val in row.values():
+                        out.extend(_iter_option_numeric_values(val))
+                elif isinstance(row, Sequence) and not isinstance(row, (str, bytes)):
+                    # 二维表首行常为表头字符串，其余单元格逐项提取数值
+                    if idx == 0 and all(isinstance(c, str) for c in row):
+                        continue
+                    for cell in row:
+                        out.extend(_iter_option_numeric_values(cell))
+                else:
+                    out.extend(_iter_option_numeric_values(row))
+    return out
 
 
 def _iter_option_numeric_values(value: Any) -> list[float]:
-    """递归提取 ECharts `series[].data` 或 `stat` 载荷中的有限数值列表。"""
+    """递归提取 ECharts `series[].data`、`links`/`edges` 或 `stat` 载荷中的有限数值列表。"""
     out: list[float] = []
     if isinstance(value, bool):
         return out
@@ -148,28 +184,54 @@ def _iter_option_numeric_values(value: Any) -> list[float]:
             out.extend(_iter_option_numeric_values(value.get("children")))
         return out
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        # 若为二维坐标点 [x, y] 且最后一个元素是数值，优先收录所有有限数值项
         for item in value:
             out.extend(_iter_option_numeric_values(item))
     return out
 
 
-def is_all_zero_option(option: Mapping[str, Any]) -> bool:
-    """判断 ECharts 或 `stat` 规格中所有有限数值数据点是否全部为 0。"""
-    series = option.get("series")
+def is_all_zero_option(
+    option: Mapping[str, Any],
+    *,
+    treat_empty_as_zero: bool = False,
+) -> bool:
+    """判断 ECharts 或 `stat` 规格中所有有限数值数据点是否全部为 0。
+
+    支持外层 `{"option": ...}` 包装解包，覆盖 `series[].data`、`sankey`/`graph` 的 `links`/`edges`
+    以及 `dataset.source` 四种形态（对象数组/二维表/列式对象/一维序列）。
+    当未提取到任何有限数值时返回 `bool(treat_empty_as_zero)`（默认 `False` 兼容旧调用方）。
+    """
+    raw_inner = option.get("option")
+    inner: Mapping[str, Any] = raw_inner if isinstance(raw_inner, Mapping) else option
+    series = inner.get("series")
     nums: list[float] = []
+    has_series_or_dataset = False
+
     if isinstance(series, Sequence) and not isinstance(series, (str, bytes)):
+        has_series_or_dataset = True
         for s_item in series:
-            if isinstance(s_item, Mapping):
-                nums.extend(_iter_option_numeric_values(s_item.get("data")))
-    elif "value" in option:
-        nums.extend(_iter_option_numeric_values(option.get("value")))
-        items = option.get("items")
+            if not isinstance(s_item, Mapping):
+                continue
+            nums.extend(_iter_option_numeric_values(s_item.get("data")))
+            for link_key in ("links", "edges"):
+                raw_links = s_item.get(link_key)
+                if isinstance(raw_links, Sequence) and not isinstance(raw_links, (str, bytes)):
+                    nums.extend(_iter_option_numeric_values(raw_links))
+
+    if inner.get("dataset") is not None:
+        has_series_or_dataset = True
+        nums.extend(_extract_dataset_numeric_values(inner.get("dataset")))
+
+    if not has_series_or_dataset and "value" in inner:
+        nums.extend(_iter_option_numeric_values(inner.get("value")))
+        items = inner.get("items")
         if isinstance(items, Sequence) and not isinstance(items, (str, bytes)):
             for it in items:
                 if isinstance(it, Mapping):
                     nums.extend(_iter_option_numeric_values(it.get("value")))
-    return bool(nums) and all(abs(v) == 0.0 for v in nums)
+
+    if not nums:
+        return bool(treat_empty_as_zero)
+    return all(abs(v) == 0.0 for v in nums)
 
 
 def _canonicalize_pie_data(data: Any) -> Any:
@@ -186,34 +248,74 @@ def _canonicalize_pie_data(data: Any) -> Any:
     return sorted(list(data), key=_sort_key)
 
 
+def _canonicalize_graph_items(items: Any) -> Any:
+    """对 `sankey`/`graph` 的节点与连边列表做规范排序，提升乱序图表去重稳定性。"""
+    if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
+        return items
+
+    def _sort_key(item: Any) -> tuple[str, str, str, str]:
+        if isinstance(item, Mapping):
+            serialized = json.dumps(item, ensure_ascii=False, sort_keys=True, default=str)
+            return (
+                str(item.get("source", "")),
+                str(item.get("target", "")),
+                str(item.get("name", "")),
+                serialized,
+            )
+        return ("", "", "", str(item))
+
+    return sorted(list(items), key=_sort_key)
+
+
 def compute_chart_fingerprint(option: Mapping[str, Any]) -> str:
-    """计算图表核心数据结构的确定性 SHA-256 指纹，用于幂等去重与重复图表拦截。"""
-    x_axis = option.get("xAxis")
-    x_data = x_axis.get("data") if isinstance(x_axis, Mapping) else None
-    series_raw = option.get("series")
+    """计算图表核心数据结构的确定性 SHA-256 指纹（兼容多 `xAxis`、`dataset`、`sankey`/`graph` 与 `stat`）。"""
+    raw_inner = option.get("option")
+    inner: Mapping[str, Any] = raw_inner if isinstance(raw_inner, Mapping) else option
+    x_axis = inner.get("xAxis")
+    if isinstance(x_axis, Mapping):
+        x_data: Any = x_axis.get("data")
+    elif isinstance(x_axis, Sequence) and not isinstance(x_axis, (str, bytes)):
+        x_data = [ax.get("data") if isinstance(ax, Mapping) else None for ax in x_axis]
+    else:
+        x_data = None
+    series_raw = inner.get("series")
     series_sig: list[dict[str, Any]] = []
     if isinstance(series_raw, Sequence) and not isinstance(series_raw, (str, bytes)):
         for s_item in series_raw:
-            if isinstance(s_item, Mapping):
-                s_type = s_item.get("type")
-                s_data = _canonicalize_pie_data(s_item.get("data")) if s_type == "pie" else s_item.get("data")
-                series_sig.append(
-                    {
-                        "name": s_item.get("name"),
-                        "type": s_type,
-                        "data": s_data,
-                        "yAxisIndex": s_item.get("yAxisIndex"),
-                    }
-                )
+            if not isinstance(s_item, Mapping):
+                continue
+            s_type = s_item.get("type")
+            if s_type == "pie":
+                s_data = _canonicalize_pie_data(s_item.get("data"))
+            elif s_type in ("sankey", "graph"):
+                s_data = _canonicalize_graph_items(s_item.get("data"))
+            else:
+                s_data = s_item.get("data")
+            entry: dict[str, Any] = {
+                "name": s_item.get("name"),
+                "type": s_type,
+                "data": s_data,
+                "yAxisIndex": s_item.get("yAxisIndex"),
+            }
+            if s_type in ("sankey", "graph"):
+                if s_item.get("nodes") is not None:
+                    entry["nodes"] = _canonicalize_graph_items(s_item.get("nodes"))
+                if s_item.get("links") is not None:
+                    entry["links"] = _canonicalize_graph_items(s_item.get("links"))
+                if s_item.get("edges") is not None:
+                    entry["edges"] = _canonicalize_graph_items(s_item.get("edges"))
+            series_sig.append(entry)
     payload: dict[str, Any] = {
         "x": x_data,
         "series": series_sig,
     }
-    if not series_sig and "value" in option:
+    if inner.get("dataset") is not None:
+        payload["dataset"] = inner.get("dataset")
+    if not series_sig and "value" in inner:
         payload["stat"] = {
-            "metricName": option.get("metricName"),
-            "value": option.get("value"),
-            "items": option.get("items"),
+            "metricName": inner.get("metricName"),
+            "value": inner.get("value"),
+            "items": inner.get("items"),
         }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -332,7 +434,12 @@ def _is_time_column(
     non_empty = [v.strip() for v in raw_vals if v is not None and v.strip()]
     if not non_empty:
         return False
-    date_hits = sum(1 for v in non_empty if _DATE_VALUE_RE.match(v))
+    date_hits = sum(
+        1
+        for v in non_empty
+        if _DATE_VALUE_RE.match(v)
+        or (policy is not None and policy.normalize_yyyymm_time_axis and _YYYYMM_RE.match(v))
+    )
     return date_hits / len(non_empty) >= 0.8
 
 
@@ -578,9 +685,20 @@ def build_chart_from_table(
             include_policy_tokens=policy is not None,
         )
         is_cfg_hdr = bool(config_tokens) and any(tok in h_str.strip().lower() for tok in config_tokens)
-        if policy is not None and _is_numeric_time_column(h_str, vals, policy):
+        raw_col_vals = [str(r[col_idx]).strip() if col_idx < len(r) else "" for r in rows]
+        non_empty_raw = [v for v in raw_col_vals if v]
+        is_yyyymm_col = (
+            policy is not None
+            and policy.normalize_yyyymm_time_axis
+            and bool(non_empty_raw)
+            and sum(1 for v in non_empty_raw if _YYYYMM_RE.match(v)) / len(non_empty_raw) >= 0.8
+        )
+        if is_cfg_hdr:
+            # 配置参数列前置剔除，既不作指标也不误选为 X 轴
+            continue
+        elif policy is not None and (_is_numeric_time_column(h_str, vals, policy) or is_yyyymm_col):
             label_cols.append(col_idx)
-        elif non_empty and len(non_empty) / max(1, len(rows)) >= 0.8 and not is_id_hdr and not is_cfg_hdr:
+        elif non_empty and len(non_empty) / max(1, len(rows)) >= 0.8 and not is_id_hdr:
             numeric_cols.append(col_idx)
         else:
             label_cols.append(col_idx)
@@ -650,6 +768,13 @@ def build_chart_from_table(
     is_x_time = _is_time_column(str(headers[x_col]), x_data, policy) or (
         policy is not None and _is_numeric_time_column(str(headers[x_col]), parsed_cols[x_col], policy)
     )
+    if policy is not None and policy.normalize_yyyymm_time_axis and is_x_time:
+        # 6 位 YYYYMM 时间轴统一归一化为 YYYY-MM（先 strip 防前导空白导致切片错位）
+        normalized_x: list[str] = []
+        for v in x_data:
+            s = v.strip()
+            normalized_x.append(f"{s[:4]}-{s[4:]}" if _YYYYMM_RE.match(s) else v)
+        x_data = normalized_x
     inferred_type = "line" if is_x_time else "bar"
     requested_ctype = (chart_spec or {}).get("chart_type")
     ctype = str(requested_ctype or inferred_type)
