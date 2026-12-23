@@ -168,7 +168,7 @@ def _make_strict_yaml_loader(locale: str | None) -> type[yaml.SafeLoader]:
     """构建绑定指定语言上下文的受限 YAML 加载器，拒绝锚点、别名、显式标签与重复键。"""
 
     class _StrictYamlLoader(yaml.SafeLoader):
-        def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node | None:
+        def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node:
             if self.check_event(yaml.AliasEvent):
                 raise EChartsFenceError("YAML_ALIAS_NOT_ALLOWED", t("err.yaml_alias", locale=locale))
             event = self.peek_event()
@@ -179,6 +179,8 @@ def _make_strict_yaml_loader(locale: str | None) -> type[yaml.SafeLoader]:
                 raise EChartsFenceError("YAML_TAG_NOT_ALLOWED", t("err.yaml_tag", locale=locale, tag=tag))
 
             node = super().compose_node(parent, index)
+            if node is None:  # 兼容新旧版本 types-PyYAML 对 compose_node 返回类型的差异
+                raise EChartsFenceError("INVALID_YAML", t("err.yaml_syntax", locale=locale, exc="empty node"))
             if isinstance(node, yaml.MappingNode):
                 seen_keys: set[Any] = set()
                 for k_node, _v_node in node.value:
